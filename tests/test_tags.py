@@ -26,11 +26,20 @@ class Tags(unittest.TestCase):
         self.assertNotIn("winter", str(logs.output).lower())
         self.assertEqual(api.request.call_args_list, [call("GET", "tag"), call("GET", "movie")])
 
-    def test_create_once_without_adopting_dangling_ids(self):
+    def test_no_automatic_creation_with_dangling_ids(self):
         for service in ("radarr", "sonarr"):
             library = [{"id": 10, "tags": [2]}, {"id": 11, "tags": [1, 2]}]
+            api = client([WINTER], library, [WINTER], library, service=service)
+            for _ in range(2):
+                with self.assertRaisesRegex(ApiError, "unknown library tag"):
+                    run_instance(api, SEASONS, None, False)
+            self.assertTrue(all(c.args[0] == "GET" for c in api.request.call_args_list))
+
+    def test_create_once_with_untagged_items(self):
+        for service in ("radarr", "sonarr"):
+            library = [{"id": 10, "tags": []}]
             both = [WINTER, NEW_YEAR]
-            api = client([WINTER], library, [WINTER], NEW_YEAR, both, both, [], service=service)
+            api = client([WINTER], library, [WINTER], NEW_YEAR, both, both, library, service=service)
             self.assertTrue(run_instance(api, SEASONS, None, False))
             self.assertTrue(run_instance(api, SEASONS, None, False))
             writes = [c for c in api.request.call_args_list if c.args[0] != "GET"]

@@ -13,10 +13,14 @@ from .sizes import format_bytes
 log = logging.getLogger("seasonarr")
 
 
+def known_tags(item, tags):
+    return isinstance(item.get("tags"), list) and all(
+        positive(key) and key in tags for key in item["tags"]
+    )
+
+
 def labels(item, tags, seasons):
-    if not isinstance(item.get("tags"), list) or any(
-        not positive(key) or key not in tags for key in item["tags"]
-    ):
+    if not known_tags(item, tags):
         return set()
     assigned = {tags[key] for key in item["tags"]}
     if KEEP in assigned:
@@ -277,7 +281,9 @@ def run_instance(api, seasons, clock, preview, result=None):
     keys = {item["id"] for item in library}
     if len(keys) != len(library) or not all(map(positive, keys)):
         raise ApiError("invalid library")
-    # Match only against the original snapshot: dangling IDs must stay unknown.
+    # A new ID could match a stale reference, silently enrolling a title next run.
+    if seasons.keys() - tags.values() and not all(known_tags(item, tags) for item in library):
+        raise ApiError("unknown library tag references; refresh tags before automatic creation")
     ensure_tags(api, seasons, tags, preview, result)
     pacer = SearchPacer(api.instance.search_delay_seconds)
     entries = [
