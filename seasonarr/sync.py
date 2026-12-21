@@ -312,7 +312,9 @@ def run_instance(api, seasons, clock, preview, result=None):
             result.errors.append(reason)
             log.error("%s.%s: %s", result.service, result.name, reason)
     log.info(
-        "%s.%s: %d matching entries; %s", result.service, result.name, result.matched, result.totals(preview)
+        "%s.%s: %d matching %s; %s",
+        result.service, result.name, result.matched,
+        "entry" if result.matched == 1 else "entries", result.totals(preview),
     )
     return not result.errors
 

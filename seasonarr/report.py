@@ -25,7 +25,9 @@ class InstanceResult:
     def totals(self, preview):
         size = self.removal_bytes
         amount = "total size unknown" if size is None else format_bytes(size)
-        return f"{len(self.removals)} files {'to remove' if preview else 'removed'} ({amount})"
+        count = len(self.removals)
+        noun = "file" if count == 1 else "files"
+        return f"{count} {noun} {'to remove' if preview else 'removed'} ({amount})"
 
     def record(self, action, **fields):
         self.actions.append({"action": action, **fields})

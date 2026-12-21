@@ -36,6 +36,22 @@ def details(api, item, matched, excluded, seasons, now):
     else:
         files = int(bool(file_id(item, False)))
         missing = 1 - files
+    active = sorted(tag for tag in matched if seasons[tag]["active"])
+    if excluded:
+        reason = f"excluded by {KEEP}"
+    elif any(seasons[tag]["active"] is None for tag in matched):
+        reason = "calendar unavailable"
+    elif active:
+        reason = "in season"
+        if not any(seasons[tag]["search"] for tag in active):
+            reason += "; searches disabled"
+        elif not api.tv and missing and item.get("isAvailable") is False:
+            reason += "; not yet available"
+    else:
+        protected = sorted(tag for tag in matched if not seasons[tag]["delete"])
+        reason = "off season"
+        if protected:
+            reason += "; deletion disabled by " + ", ".join(protected)
     return {
         "id": key,
         "title": item["title"],
@@ -44,7 +60,8 @@ def details(api, item, matched, excluded, seasons, now):
         "missing": missing,
         "queued": bool(api.related("queue/details", key)),
         "excluded": excluded,
-        "active_seasons": sorted(tag for tag in matched if seasons[tag]["active"]),
+        "active_seasons": active,
+        "reason": reason,
     }
 
 
@@ -97,7 +114,8 @@ def status(config, season=None) -> dict:
     seasons = {}
     for tag, window in config.seasons.items():
         seasons[tag] = dict(
-            calendar(window, now.date()), movies=0, series=0, excluded=0, size_bytes=0
+            calendar(window, now.date()), search=window.search, delete=window.delete,
+            movies=0, series=0, excluded=0, size_bytes=0,
         )
     ok = not any(row["error"] for row in seasons.values())
     instances = []
@@ -139,22 +157,24 @@ def format_status(result) -> str:
         state = {True: "active", False: "inactive", None: "unknown"}[row["active"]]
         change = "no upcoming change"
         if row["next_change"]:
-            action = "ends" if row["active"] else "starts"
+            action = "inactive from" if row["active"] else "active from"
             change = f"{action} {row['next_change']}"
+        noun = "movie" if row["movies"] == 1 else "movies"
         lines.append(
-            f"{tag}: {state}, {row['error'] or change} · {row['movies']} movies, "
+            f"{tag}: {state}, {row['error'] or change} · {row['movies']} {noun}, "
             f"{row['series']} series ({row['excluded']} excluded) · {footprint}"
         )
     if result["season"] is not None:
         lines.append(f"\n{result['season']} (series missing = aired, monitored episodes)")
         for instance in result["instances"]:
             for item in instance.get("items", []):
-                reason = ", ".join(item["active_seasons"]) or "none"
+                tags = ", ".join(item["active_seasons"]) or "none"
+                noun = "file" if item["files"] == 1 else "files"
                 lines.append(
                     f"{instance['service']}.{instance['name']} · {item['title']!r}: "
                     f"{'monitored' if item['monitored'] else 'unmonitored'}, "
-                    f"{item['files']} files, {item['missing']} missing, "
-                    f"{'queued' if item['queued'] else 'not queued'}, active tags: {reason}"
-                    + (f", excluded by {KEEP}" if item["excluded"] else "")
+                    f"{item['files']} {noun}, {item['missing']} missing, "
+                    f"{'queued' if item['queued'] else 'not queued'}, active tags: {tags}, "
+                    f"{item['reason']}"
                 )
     return "\n".join(lines)

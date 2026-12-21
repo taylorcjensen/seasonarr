@@ -72,6 +72,15 @@ class Status(unittest.TestCase):
         self.assertIn("excluded by seasonarr-keep", human)
         self.assertIn("'Ice': monitored", human)
 
+    def test_drill_explains_policy_switches(self):
+        for tag in self.config.seasons:
+            self.config.seasons[tag] = Window("01-01", "12-31", search=False)
+        self.assertIn("searches disabled", format_status(status(self.config, "winter")))
+        for tag in self.config.seasons:
+            self.config.seasons[tag] = Mock(search=True, delete=tag != "other")
+            self.config.seasons[tag].includes.return_value = False
+        self.assertIn("deletion disabled by other", format_status(status(self.config, "winter")))
+
     def test_storage_counts_shared_file_once_per_tag(self):
         self.movie.update(hasFile=True, movieFileId=5, sizeOnDisk=512)
         self.show.update(statistics={"sizeOnDisk": 1024, "episodeFileCount": 2})
@@ -108,7 +117,7 @@ class Status(unittest.TestCase):
         self.assertEqual(calendar(leap, date(2096, 3, 1))["next_change"], "2104-02-29")
         winter = Window("11-01", "01-01")
         self.assertEqual(calendar(winter, date(2026, 12, 31))["next_change"], "2027-01-02")
-        bad = Mock()
+        bad = Mock(search=True, delete=True)
         bad.includes.side_effect = [True, ConfigError("secret")]
         self.config.seasons["other"] = bad
         result = status(self.config)
