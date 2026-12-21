@@ -36,6 +36,16 @@ def eligible_episode(episode, now):
     )
 
 
+def episode_name(episode):
+    season, number = episode.get("seasonNumber"), episode.get("episodeNumber")
+    title = episode.get("title")
+    if all(type(n) is int and n >= 0 for n in (season, number)):
+        name = f"S{season:02d}E{number:02d}"
+    else:
+        name = f"episode ID {episode['id']}"
+    return f"{name} {title!r}" if isinstance(title, str) and title.strip() else name
+
+
 class Entry:
     def __init__(self, api, seasons, item, matched, clock, preview):
         self.api = api
@@ -47,10 +57,17 @@ class Entry:
         self.now = clock()
         self.active = any(seasons[label].includes(self.now.date()) for label in matched)
         self.preview = preview
-        self.prefix = f"{api.instance.name}: {item['title']!r} ({api.kind} {self.key})"
+        self.prefix = f"{api.instance.name}: {item['title']!r}"
+        if not api.tv:
+            self.prefix += f" ({api.kind} {self.key})"
 
-    def report(self, message):
-        log.info("%s%s: %s", "[preview] " if self.preview else "", self.prefix, message)
+    def report(self, message, episodes=None):
+        prefix = ("[preview] " if self.preview else "") + self.prefix
+        if episodes:
+            message += ": " + ", ".join(map(episode_name, episodes))
+            ids = [e["id"] for e in episodes]
+            log.debug("%s: series ID %s, episode IDs %s", prefix, self.key, ids)
+        log.info("%s: %s", prefix, message)
 
     def fresh(self, expected=None):
         current = self.api.one(self.api.kind, self.key)
@@ -109,15 +126,16 @@ class Entry:
             self.report("already queued")
             return
         if self.api.tv:
-            ids = [
-                e["id"]
+            missing = [
+                e
                 for e in self.episodes()
                 if e["id"] not in queued and eligible_episode(e, self.now)
             ]
-            if not ids:
+            if not missing:
                 return
             self.fresh(None if self.preview else True)
-            self.report(f"search for missing episode IDs {ids}")
+            ids = [e["id"] for e in missing]
+            self.report("search for missing episodes", missing)
         else:
             current = self.fresh(None if self.preview else True)
             if file_id(current, False) or current.get("isAvailable") is not True:
@@ -132,6 +150,7 @@ class Entry:
         file = self.api.one(self.api.file_kind, key)
         if file.get(self.api.parent_key) != self.key or not file.get("path"):
             raise ApiError("file does not match this entry; skipping")
+        linked = None
         if self.api.tv:
             linked = rows(self.api.request("GET", "episode", episodeFileId=key))
             if {e["id"] for e in linked} != owners or any(
@@ -148,7 +167,7 @@ class Entry:
         current = self.fresh(None if self.preview else False)
         if not self.api.tv and file_id(current, False) != key:
             raise ApiError("movie file changed; skipping")
-        self.report(f"delete file {key} {file['path']!r}")
+        self.report(f"delete file {key} {file['path']!r}", linked)
         if not self.preview:
             self.api.delete_file(key)
 

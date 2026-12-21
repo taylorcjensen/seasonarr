@@ -35,6 +35,7 @@ def parse(argv):
     once.add_argument(
         "--preview", action="store_true", help="show planned changes without making them"
     )
+    once.add_argument("--verbose", action="store_true", help="include episode IDs in the log")
     once.add_argument("--date", metavar="YYYY-MM-DD", help="preview the calendar at local noon")
     sub.add_parser("serve", help="run on startup and on CRON_SCHEDULE")
     args = parser.parse_args(argv)
@@ -115,8 +116,11 @@ def serve(directory, zone):
 
 def main(argv=None):
     os.umask(0o077)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     args = parse(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if getattr(args, "verbose", False) else logging.INFO,
+        format="%(levelname)s %(message)s",
+    )
     directory = args.config_dir
     try:
         if args.action == "config":
