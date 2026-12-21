@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import json
 import logging
 import os
 import signal
@@ -15,6 +16,7 @@ from cronsim import CronSim, CronSimError
 from .api import ApiError
 from .config import ConfigError, create, load
 from .doctor import doctor, format_doctor
+from .report import SyncReport
 from .status import format_status, status
 from .sync import sync
 
@@ -32,7 +34,7 @@ def parse(argv):
     sub = parser.add_subparsers(dest="action", required=True)
     config = sub.add_parser("config", help="create or validate the YAML file")
     config.add_argument("command", choices=["create", "validate"])
-    sub.add_parser("doctor", help="check the schedule, connections, tags and app settings")
+    check = sub.add_parser("doctor", help="check the schedule, connections, tags and app settings")
     summary = sub.add_parser("status", help="show seasons, next changes and tagged titles")
     summary.add_argument("season", nargs="?", help="show details for this tag")
     once = sub.add_parser("sync", help="apply the current schedule once")
@@ -42,6 +44,8 @@ def parse(argv):
     )
     once.add_argument("--verbose", action="store_true", help="include episode IDs in the log")
     once.add_argument("--date", metavar="YYYY-MM-DD", help="preview the calendar at local noon")
+    for command in (once, check, summary):
+        command.add_argument("--json", action="store_true", help="write one JSON object to stdout")
     sub.add_parser("serve", help="run on startup and on CRON_SCHEDULE")
     args = parser.parse_args(argv)
     if args.action == "sync" and args.date is not None:
@@ -57,7 +61,7 @@ def parse(argv):
     return args
 
 
-def run(directory, service=None, preview=False, day=None):
+def run(directory, service=None, preview=False, day=None, report=None):
     if day is not None and not preview:
         raise ConfigError("--date requires --preview")
     # Lock the directory for this run, without creating any files.
@@ -83,20 +87,26 @@ def run(directory, service=None, preview=False, day=None):
         if day is not None:
             when = datetime.combine(day, datetime.min.time()).replace(hour=12).astimezone()
             log.info("Preview for %s using the current library and queue", when.isoformat())
-            return sync(config, service, preview=True, clock=lambda: when, before_write=check_config)
-        return sync(config, service, preview=preview, before_write=check_config)
+            return sync(config, service, preview=True, clock=lambda: when,
+                        before_write=check_config, report=report)
+        return sync(config, service, preview=preview, before_write=check_config, report=report)
     finally:
         os.close(fd)
 
 
-def guarded(*args):
+def guarded(directory, service=None, preview=False, day=None, as_json=False):
+    report = SyncReport(preview)
     try:
-        return run(*args)
+        run(directory, service, preview, day, report)
     except (ConfigError, ApiError) as e:
-        log.error("%s", e)
-    except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
-        log.error("%s: check configuration and API responses; stopped", type(e).__name__)
-    return False
+        report.errors.append(str(e))
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError) as e:
+        report.errors.append(f"{type(e).__name__}: check configuration and API responses; stopped")
+    for reason in report.errors:
+        log.error("%s", reason)
+    if as_json:
+        print(json.dumps(report.data()))
+    return report.ok
 
 
 def serve(directory, zone):
@@ -127,6 +137,7 @@ def main(argv=None):
         format="%(levelname)s %(message)s",
     )
     directory = args.config_dir
+    as_json = getattr(args, "json", False)
     try:
         if args.action == "config":
             if args.command == "create":
@@ -142,22 +153,25 @@ def main(argv=None):
             return 0
         if args.action == "doctor":
             result = doctor(load(directory))
-            print(format_doctor(result))
+            print(json.dumps(result) if as_json else format_doctor(result))
             return 0 if result["ok"] else 1
         zone = ZoneInfo(os.environ["TZ"]) if "TZ" in os.environ else None
         time.tzset()
         if args.action == "status":
             result = status(load(directory), args.season)
-            print(format_status(result))
+            print(json.dumps(result) if as_json else format_status(result))
             return 0 if result["ok"] else 1
         if args.action == "serve":
             signal.signal(signal.SIGTERM, lambda *_: exit_cleanly())
             serve(directory, zone)
-        return 0 if guarded(directory, args.service, args.preview, args.date) else 1
+        return 0 if guarded(directory, args.service, args.preview, args.date, as_json) else 1
     except ConfigError as e:
-        log.error("%s", e)
+        error = str(e)
     except (ZoneInfoNotFoundError, CronSimError, ValueError, OSError) as e:
-        log.error("%s: check TZ, CRON_SCHEDULE and config directory permissions", type(e).__name__)
+        error = f"{type(e).__name__}: check TZ, CRON_SCHEDULE and config directory permissions"
+    log.error("%s", error)
+    if as_json:
+        print(json.dumps({"ok": False, "errors": [error]}))
     return 1
 
 

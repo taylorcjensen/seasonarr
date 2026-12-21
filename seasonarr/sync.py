@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from .api import ApiError, Arr, positive, rows
 from .config import KEEP, ConfigError
-from .report import InstanceResult
+from .report import InstanceResult, SyncReport
 from .sizes import format_bytes
 
 log = logging.getLogger("seasonarr")
@@ -106,9 +106,12 @@ class Entry:
     def run(self):
         current = self.fresh()
         if current["monitored"] != self.active:
-            self.report("monitor" if self.active else "unmonitor")
+            action = "monitor" if self.active else "unmonitor"
             if not self.preview:
                 self.api.monitor(self.key, self.active)
+            self.result.record(action, id=self.key, title=self.original["title"])
+            self.report(action)
+            if not self.preview:
                 current = self.fresh(self.active)
 
         if not (self.allow_search if self.active else self.allow_delete):
@@ -172,13 +175,15 @@ class Entry:
         if not targets:
             return
         ids = [target["id"] for target in targets]
+        if not self.preview:
+            self.pacer.pending = True
+            self.api.search(ids)
+        episodes = [episode_name(e) for e in targets] if self.api.tv else []
+        self.result.record("search", id=self.key, title=self.original["title"], episodes=episodes)
         if self.api.tv:
             self.report("search for missing episodes", targets)
         else:
             self.report("search for missing file")
-        if not self.preview:
-            self.pacer.pending = True
-            self.api.search(ids)
 
     def remove(self, key, owners):
         # File IDs come from the current movie or episode list, never from history.
@@ -215,13 +220,14 @@ class Entry:
         self.report(f"delete file {key} ({amount}) {file['path']!r}", linked)
 
 
-def ensure_tags(api, seasons, tags, preview):
+def ensure_tags(api, seasons, tags, preview, result):
     missing = sorted(seasons.keys() - tags.values())
     if not missing:
         return
     instance = f"{api.instance.service}.{api.instance.name}"
     if preview:
         for label in missing:
+            result.record("create_tag", tag=label)
             log.info("[preview] %s: create tag %r", instance, label)
         return
 
@@ -237,6 +243,7 @@ def ensure_tags(api, seasons, tags, preview):
         verified = api.tags()
         if verified.get(key) != label or not current.items() <= verified.items():
             raise ApiError("tag creation could not be verified; skipping")
+        result.record("create_tag", tag=label)
         log.info("%s: ensured tag %r", instance, label)
         current = verified
 
@@ -249,24 +256,23 @@ def run_instance(api, seasons, clock, preview, result=None):
     if len(keys) != len(library) or not all(map(positive, keys)):
         raise ApiError("invalid library")
     # Match only against the original snapshot: dangling IDs must stay unknown.
-    ensure_tags(api, seasons, tags, preview)
-    success = True
-    count = 0
+    ensure_tags(api, seasons, tags, preview, result)
     pacer = SearchPacer(api.instance.search_delay_seconds)
     for item in library:
         matched = labels(item, tags, seasons)
         if not matched:
             continue
-        count += 1
+        result.matched += 1
         try:
             Entry(api, seasons, item, matched, clock, preview, pacer, result).run()
         except ApiError as e:
-            log.error("%s %s: %s", api.kind, item["id"], e)
-            success = False
+            reason = f"{api.kind} {item['id']}: {e}"
+            result.errors.append(reason)
+            log.error("%s.%s: %s", result.service, result.name, reason)
     log.info(
-        "%s.%s: %d matching entries; %s", result.service, result.name, count, result.totals(preview)
+        "%s.%s: %d matching entries; %s", result.service, result.name, result.matched, result.totals(preview)
     )
-    return success
+    return not result.errors
 
 
 def sync(
@@ -276,8 +282,11 @@ def sync(
     preview=False,
     clock=lambda: datetime.now(UTC).astimezone(),
     before_write=None,
+    report=None,
 ):
+    report = report or SyncReport(preview)
     day = clock().date()
+    report.date = day.isoformat()
     # Resolve every season for this run before any writes, even for overlapping tags.
     config.validate_date(day)
 
@@ -290,13 +299,13 @@ def sync(
     instances = [i for i in config.instances if not service or service == i.service]
     if not instances:
         raise ApiError("no configured instances for selected service")
-    success = True
     for instance in instances:
+        result = InstanceResult(instance.service, instance.name)
+        report.instances.append(result)
         try:
             api = Arr(instance, before_write)
             api.check()
-            if not run_instance(api, config.seasons, checked_clock, preview):
-                success = False
+            run_instance(api, config.seasons, checked_clock, preview, result)
         except (
             ApiError,
             OSError,
@@ -310,5 +319,5 @@ def sync(
             # still abort the entire run, including all remaining instances.
             reason = str(exc) if isinstance(exc, ApiError) else type(exc).__name__
             log.error("%s.%s: %s; skipping instance", instance.service, instance.name, reason)
-            success = False
-    return success
+            result.errors.append(reason)
+    return report.ok
