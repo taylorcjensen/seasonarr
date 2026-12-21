@@ -39,9 +39,17 @@ class Window:
 
 
 @dataclass(frozen=True)
+class Windows:
+    dates: tuple[Window, ...]
+
+    def includes(self, day: date) -> bool:
+        return any(window.includes(day) for window in self.dates)
+
+
+@dataclass(frozen=True)
 class Config:
     instances: tuple[Instance, ...]
-    seasons: dict[str, Window]
+    seasons: dict[str, Window | Windows]
 
 
 def create(directory: Path):
@@ -111,6 +119,21 @@ def month_day(value):
     raise ConfigError("expected a valid MM-DD date")
 
 
+def window(spec, name):
+    if mapping(spec, name).keys() != {"start", "end"}:
+        raise ConfigError(f"{name}: specify only start and end")
+    return Window(month_day(spec["start"]), month_day(spec["end"]))
+
+
+def season(spec, name):
+    if spec.keys() == {"dates"}:
+        dates = spec["dates"]
+        if not isinstance(dates, list) or not dates:
+            raise ConfigError(f"{name}: dates must be a nonempty list of windows")
+        return Windows(tuple(window(item, name) for item in dates))
+    return window(spec, name)
+
+
 def normalize_url(url):
     try:
         parts = urlsplit(url)
@@ -161,9 +184,7 @@ def load(directory: Path) -> Config:
         name = label.lower()
         if not re.fullmatch("[a-zA-Z0-9-]+", label) or name == KEEP or name in seasons:
             raise ConfigError("invalid, reserved or duplicate tag in seasons")
-        if mapping(spec, name).keys() != {"start", "end"}:
-            raise ConfigError(f"{name}: specify only start and end")
-        seasons[name] = Window(month_day(spec["start"]), month_day(spec["end"]))
+        seasons[name] = season(mapping(spec, name), name)
 
     instances = []
     for service in ("radarr", "sonarr"):

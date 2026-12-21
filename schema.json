@@ -35,19 +35,27 @@
       },
       "additionalProperties": {
         "type": "object",
-        "required": [
-          "start",
-          "end"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "start": {
-            "$ref": "#/$defs/day"
+        "unevaluatedProperties": false,
+        "oneOf": [
+          {
+            "$ref": "#/$defs/window"
           },
-          "end": {
-            "$ref": "#/$defs/day"
+          {
+            "required": [
+              "dates"
+            ],
+            "properties": {
+              "dates": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/$defs/window",
+                  "unevaluatedProperties": false
+                }
+              }
+            }
           }
-        }
+        ]
       }
     }
   },
@@ -85,6 +93,21 @@
     "day": {
       "type": "string",
       "pattern": "^((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|1[0-9]|2[0-9]))$"
+    },
+    "window": {
+      "type": "object",
+      "required": [
+        "start",
+        "end"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/day"
+        },
+        "end": {
+          "$ref": "#/$defs/day"
+        }
+      }
     }
   }
 }
