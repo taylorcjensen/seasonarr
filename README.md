@@ -1,52 +1,106 @@
-# Seasonarr
+<p align="center">
+  <img src="assets/seasonarr.svg" alt="Seasonarr: a play button surrounded by the four seasons" width="144" height="144">
+</p>
+<h1 align="center">Seasonarr</h1>
+<p align="center"><strong>Tag a movie or show once. Bring it back every year.</strong></p>
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#make-your-own-calendar">Custom dates</a> ·
+  <a href="docs/guide.md">User guide</a> ·
+  <a href="https://github.com/taylorcjensen/seasonarr/releases">Releases</a>
+</p>
 
-[![Test and publish](https://github.com/taylorcjensen/seasonarr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/taylorcjensen/seasonarr/actions/workflows/ci.yml) · [Container image](https://github.com/taylorcjensen/seasonarr/pkgs/container/seasonarr) · [Releases](https://github.com/taylorcjensen/seasonarr/releases)
+Seasonarr puts **Radarr movies** and **Sonarr series** on a yearly schedule. You choose what comes and goes with tags. There’s no new dashboard to learn.
 
-Use Radarr and Sonarr tags to put media on an annual schedule. For example, add `christmas` to a movie. Seasonarr monitors it and looks for a missing file from November 15 through January 5. After that, it unmonitors the movie and removes the file **only if it can verify that it acquired it**. The movie and its tags stay in Radarr for next year.
+Want *Elf* in December but not all summer? Tag it `christmas` in Radarr.
 
-**No matching tag, no changes.** Seasonarr does not select titles, clean up disk space, or delete files just because they have a tag. It runs as a CLI or scheduled container. It needs no web UI, exposed ports, or media mounts.
+| When | What happens to *Elf* |
+| --- | --- |
+| November 15 through January 5 | Seasonarr turns on monitoring and asks Radarr to find the movie if it’s missing. |
+| January 6 | Seasonarr turns off monitoring. It removes the file **only if it can verify that it requested that download**. |
+| Next November 15 | The movie entry and tag are still there. Seasonarr looks for the movie again. |
+
+**No matching tag, no changes.** If you already have a copy, Seasonarr keeps that file. It still turns monitoring on and off for tagged titles.
 
 > [!IMPORTANT]
-> A Sonarr tag applies to the **whole series**. Seasonarr can search for every missing, aired episode that you have set to monitored. It does not identify holiday episodes. Select the episodes in Sonarr first. Do not tag a series that needs normal year-round monitoring.
+> **Using Sonarr?** A tag schedules the **whole series**. Seasonarr can search for every missing, aired episode you’ve set to monitored. It can’t pick out just the Christmas episodes. Leave shows you follow year-round untagged.
 
 ## Quick start
 
-The [Compose file](compose.yaml) uses `ghcr.io/taylorcjensen/seasonarr:latest` for Linux on AMD64 and ARM64. To pull the image directly:
+You’ll need Docker Compose and at least one working Radarr or Sonarr setup. Seasonarr uses your existing download client. You don’t need to open any ports or give it access to your media folders.
+
+### 1. Create the settings file
+
+On the computer that runs Docker, open a Linux or macOS terminal. These commands download the [Compose file](compose.yaml) and create your settings. **The scheduler stays off.**
 
 ```sh
-docker pull ghcr.io/taylorcjensen/seasonarr:latest
+mkdir seasonarr && cd seasonarr
+curl -fsSL https://raw.githubusercontent.com/taylorcjensen/seasonarr/main/compose.yaml -o compose.yaml
+mkdir -m 700 config
+printf 'SEASONARR_UID=%s\nSEASONARR_GID=%s\n' "$(id -u)" "$(id -g)" > .env
+docker compose run --rm seasonarr config create
 ```
 
-1. Save `compose.yaml` in a new directory. In that directory, create a private configuration directory. The container user must be able to read and write it.
+### 2. Connect your apps
 
-   ```sh
-   mkdir -m 700 config
-   printf 'SEASONARR_UID=%s\nSEASONARR_GID=%s\n' "$(id -u)" "$(id -g)" > .env
-   docker compose run --rm seasonarr config create
-   ```
+Open `config/seasonarr.yml` in a text editor. Remove the whole section for any app you don’t use. For each remaining app, fill in two settings:
 
-2. Edit `config/seasonarr.yml`. Set the URLs and API keys. Remove any service that you do not use. Use addresses that the container can reach. The example hostnames require a shared Docker network. Do not include `/api/v3` in a URL.
-3. Set `TZ` and `CRON_SCHEDULE` in `compose.yaml`. The example runs at 03:00 in `America/Chicago`. Use a five-field cron expression.
-4. In Radarr or Sonarr, add a matching tag to one test entry. Check for existing tags with the same names. Choose different names in the file if necessary.
-5. Validate the file, then preview the changes. The preview reads the APIs and local state. It does not run indexer searches, submit downloads, or write changes.
+- **`base_url`** — Use your server’s address and port. Don’t use `localhost` as it points to Seasonarr inside the container. [Connection examples](docs/guide.md#connecting-to-radarr-and-sonarr)
+- **`api_key`** — Copy it from **Settings → General → Security → API Key** in [Radarr](https://wiki.servarr.com/radarr/settings#security) or [Sonarr](https://wiki.servarr.com/sonarr/settings#security). Keep this file private.
 
-   ```sh
-   docker compose run --rm seasonarr config validate
-   docker compose run --rm seasonarr sync --preview
-   ```
+Here’s a complete Radarr-only example. Replace the IP address and API key with yours:
 
-6. If the preview is correct, start the service. **This runs a live sync immediately**, then at each scheduled time. Check the log.
+```yaml
+radarr:
+  movies:
+    base_url: http://192.168.1.50:7878
+    api_key: YOUR_RADARR_API_KEY
 
-   ```sh
-   docker compose up -d
-   docker compose logs -f seasonarr
-   ```
+seasons:
+  christmas:
+    start: "11-15"
+    end: "01-05"
+```
 
-If you start the service without a file, it creates a template and waits. It does not overwrite an existing file. It reads the configuration again at each sync.
+In `compose.yaml`, set `TZ` to your time zone. The example runs daily at **3 AM** in `America/Chicago`.
 
-## Configuration
+### 3. Preview one title
 
-The [generated file](seasonarr/default.yml) includes these editable examples. Seasonarr does not add them back if you remove them.
+Start with a tag that isn’t already in use. If you’ve tagged a whole collection `christmas`, pick a different name like `winter-movies` in the settings first.
+
+Edit one title in Radarr or Sonarr, add the matching tag, and save. Seasonarr works with titles you’ve already added. If you’re adding a new movie, turn off the initial search so Seasonarr can request the download itself.
+
+Run these two checks:
+
+```sh
+docker compose run --rm seasonarr config validate
+docker compose run --rm seasonarr sync --preview
+```
+
+The preview is **read-only**. In December, if *Elf* is missing and monitoring is off, you might see:
+
+```text
+INFO [preview] movies: 'Elf' (movie 42): monitor
+INFO [preview] movies: 'Elf' (movie 42): search for missing file
+INFO radarr.movies: 1 matching entries
+```
+
+Outside the season, expect `unmonitor` or just the match count. **If more titles match than you expected, check their tags before you continue.**
+
+### 4. Start the schedule
+
+**The first live sync runs immediately.** If the preview looks right, run:
+
+```sh
+docker compose up -d
+docker compose logs -f seasonarr
+```
+
+Look for `Next sync:` in the log. Press **Ctrl+C** to leave the log view. Seasonarr keeps running. To pause it, run `docker compose stop seasonarr`.
+
+## Make your own calendar
+
+The [starter file](seasonarr/default.yml) includes four examples. Change them or remove any you don’t want.
 
 | Tag | First day | Last day |
 | --- | --- | --- |
@@ -55,68 +109,24 @@ The [generated file](seasonarr/default.yml) includes these editable examples. Se
 | `thanksgiving` | Nov 1 | Dec 1 |
 | `valentines` | Feb 1 | Feb 16 |
 
-For example, to use only the `special-night` tag from October 14 through December 11, use this file:
+For your own season, add a tag and dates under the existing `seasons:` line:
 
 ```yaml
-radarr:
-  movies:
-    base_url: http://radarr:7878
-    api_key: YOUR_RADARR_API_KEY
-sonarr:
-  tv:
-    base_url: http://sonarr:8989
-    api_key: YOUR_SONARR_API_KEY
-seasons:
   special-night:
     start: "10-14"
     end: "12-11"
 ```
 
-- Use `MM-DD` for both dates. Both days count. A range can cross New Year. Equal dates select one day. Dates use the local time zone.
-- Use letters, numbers, and hyphens for tags. Matches ignore case but require the full name. No prefix is necessary. If several tags match, any active range keeps the entry in season.
-- Add more named instances under `radarr` or `sonarr` as necessary. All instances use the same calendar. Do not list the same server under multiple addresses.
-- Use a literal value, `api_key: !secret movies_key` with a `movies_key` entry in `/config/secrets.yml`, or `api_key: !env RADARR_API_KEY` with that variable passed to the container. The same options apply to `base_url`. Keep configuration files private. Use HTTPS outside trusted networks.
-- The template references [schema.json](schema.json) for editors that support YAML schemas. For the YAML language server, add `!secret scalar` and `!env scalar` to `yaml.customTags` if you use these references.
+Now `special-night` runs from October 14 through December 11 every year. Both dates count. Seasons can cross New Year’s Day. If two tags match, the title stays in season while **either** is active.
 
-## What a sync can change
+## What if I want to keep something?
 
-| Condition | Result |
-| --- | --- |
-| No configured tag, or `seasonarr-keep` present | Leave the entry and files alone. Discard any local ownership record for it on a live sync. |
-| In season | Monitor the movie or series. Search for missing available movies or missing monitored episodes that have aired. Skip queued downloads. |
-| Out of season | Unmonitor the movie or series, even if a file was already present. Remove only verified Seasonarr files. |
-| Invalid configuration | Stop before syncing. |
+Add **`seasonarr-keep`** to the movie or series, or remove all matching tags. Do this before the next cleanup and leave the change in place through a live sync. Seasonarr leaves the files alone and forgets its download record. Set monitoring the way you want it in Radarr or Sonarr.
 
-To keep a file, remove the matching tags or add `seasonarr-keep`. Leave the change in place through a live sync. Seasonarr does not restore previous monitoring settings or cancel downloads. Set monitoring in Radarr or Sonarr as necessary. Removing a season from the file also stops management if no other season matches.
+Seasonarr never deletes the movie or series entry. If it can’t verify a file, it leaves the file in place. [See how the checks work](docs/guide.md#how-file-removal-works).
 
-Seasonarr uses the v3 APIs. It requests an approved release that maps to one movie or one episode. It skips season packs and multi-episode releases. It does not change episode monitoring flags. If Sonarr automatically unmonitors deleted episodes, check that setting before you rely on annual returns.
+## Need a hand?
 
-### How deletion works
-
-Seasonarr records a confirmed grab in `/config/state.sqlite3`. It checks the release, download ID, import history, library entry, file ID, path, size and date added. It checks the current tags and file again before it asks Radarr or Sonarr to delete a file. **It never asks either app to delete a movie or series entry.**
-
-- Files already present, independent downloads, and unrelated upgrades are not adopted. Missing history, inconsistent metadata, or a shared episode file can prevent cleanup. Some download clients do not supply enough information for ownership checks.
-- A lost database does not grant ownership of existing files. A damaged database stops the sync. Keep `/config` on persistent local storage and run only one scheduler for each library.
-- The checks use API metadata, not file contents. The APIs cannot make the final check and deletion atomic. Avoid concurrent edits or competing automation on the same entries. Use the recycle bin in Radarr and Sonarr if you need recovery.
-
-## CLI
-
-Run `docker compose run --rm seasonarr` followed by a command:
-
-```text
-config create          Create seasonarr.yml without overwriting an existing file
-config validate        Check configuration without connecting to servers
-sync --preview         Show the current plan
-sync radarr --preview  Check Radarr only
-sync sonarr            Apply changes to Sonarr only
-sync                   Apply changes to all configured instances
-serve                  Sync at startup and on CRON_SCHEDULE
-```
-
-For a local installation on Linux or macOS, use Python 3.12 or later. Run `uv sync --frozen`, then `uv run --frozen seasonarr --config-dir ./config sync --preview`. Outside Docker the default directory is the current directory or `SEASONARR_CONFIG_DIR`.
-
-## Development and releases
-
-Run `uv run --frozen python -m unittest discover -s tests -v`. The tests do not require a live library. If dependencies change, update `uv.lock` and run `uv export --no-dev --no-emit-project --frozen --output-file requirements.txt`.
-
-[GitHub Actions](.github/workflows/ci.yml) tests pull requests and pushes to `main`. A version tag such as `v0.1.0` or a published GitHub release for that tag triggers the image build after the tests pass. Stable images have tags `v0.1.0`, `0.1.0`, and `latest`. Use a suffix such as `-rc.1` for prereleases to leave `latest` unchanged. Use a new version for each build.
+- [Connection problems, missing downloads, or unexpected results](docs/guide.md#troubleshooting)
+- [Multiple servers, API keys, scheduling, and commands](docs/guide.md)
+- [Report a problem or suggest a feature](https://github.com/taylorcjensen/seasonarr/issues) — please leave API keys out of logs and screenshots.
