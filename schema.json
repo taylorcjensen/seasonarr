@@ -92,7 +92,17 @@
               }
             }
           }
-        ]
+        ],
+        "properties": {
+          "search": {
+            "type": "boolean",
+            "default": true
+          },
+          "delete": {
+            "type": "boolean",
+            "default": true
+          }
+        }
       }
     }
   },

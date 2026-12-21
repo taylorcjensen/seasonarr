@@ -99,3 +99,30 @@ class Seasons(unittest.TestCase):
         ):
             with self.subTest(spec=spec), self.assertRaises(ConfigError):
                 self.parse(spec)
+
+    def test_season_flags(self):
+        for spec in (
+            "start: 01-01, end: 01-01",
+            "dates: [{start: 01-01, end: 01-01}]",
+            "holiday: New Year's Day, country: US",
+        ):
+            with self.subTest(spec=spec):
+                default = self.parse(spec)
+                self.assertIs(default.search, True)
+                self.assertIs(default.delete, True)
+                self.assertEqual(default, self.parse(spec + ", search: true, delete: true"))
+                self.assertIs(self.parse(spec + ", search: false").search, False)
+                keep = self.parse(spec + ", delete: false")
+                self.assertIs(keep.search, True)
+                self.assertIs(keep.delete, False)
+                self.assertTrue(keep.includes(date(2027, 1, 1)))
+
+    def test_invalid_flags(self):
+        for spec in (
+            "start: 01-01, end: 02-01, delete: yes",
+            "start: 01-01, end: 02-01, search: 0",
+            "start: 01-01, end: 02-01, delete: []",
+            "dates: [{start: 01-01, end: 02-01, search: false}]",
+        ):
+            with self.subTest(spec=spec), self.assertRaises(ConfigError):
+                self.parse(spec)

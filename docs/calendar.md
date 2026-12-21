@@ -51,3 +51,30 @@ with multiple dates causes a configuration error, not an inactive season.
 
 `before` and `after` add calendar days on each side of the holiday. Each value
 must be an integer from 0 to 366. Both default to 0. The range can cross January 1.
+
+## Search and deletion
+
+Set `search` and `delete` on the season, not on individual date ranges. Both
+settings default to `true`. Use `search: false` to disable searches for the
+season. Use `delete: false` to keep files outside the season.
+
+```yaml
+seasons:
+  winter:
+    start: "12-15"
+    end: "01-05"
+    search: false
+    delete: false
+```
+
+When more than one configured tag applies, a search needs at least one
+**active** tag that allows it. Deletion needs **all** matching tags to be
+inactive and to allow deletion. Neither switch disables monitoring changes.
+To opt out of all changes, apply `seasonarr-keep` or remove all seasonal tags.
+
+Example with the defaults:
+
+```yaml
+seasons:
+  autumn: {start: "09-01", end: "11-30"}
+```

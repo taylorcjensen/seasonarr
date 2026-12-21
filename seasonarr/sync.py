@@ -69,7 +69,10 @@ class Entry:
         self.matched = matched
         self.clock = clock
         self.now = clock()
-        self.active = any(seasons[label].includes(self.now.date()) for label in matched)
+        active = [seasons[t] for t in matched if seasons[t].includes(self.now.date())]
+        self.active = bool(active)
+        self.allow_search = any(window.search for window in active)
+        self.allow_delete = all(seasons[t].delete for t in matched)
         self.preview = preview
         self.pacer = pacer
         self.prefix = f"{api.instance.name}: {item['title']!r}"
@@ -104,6 +107,9 @@ class Entry:
             if not self.preview:
                 self.api.monitor(self.key, self.active)
                 current = self.fresh(self.active)
+
+        if not (self.allow_search if self.active else self.allow_delete):
+            return
 
         if not self.api.tv:
             key = file_id(current, False)

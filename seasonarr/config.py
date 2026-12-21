@@ -2,7 +2,7 @@
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -28,8 +28,14 @@ class Instance:
     search_delay_seconds: int = 0
 
 
+@dataclass(frozen=True, kw_only=True)
+class Season:
+    search: bool = True
+    delete: bool = True
+
+
 @dataclass(frozen=True)
-class Window:
+class Window(Season):
     start: str
     end: str
 
@@ -41,7 +47,7 @@ class Window:
 
 
 @dataclass(frozen=True)
-class Windows:
+class Windows(Season):
     dates: tuple[Window, ...]
 
     def includes(self, day: date) -> bool:
@@ -49,7 +55,7 @@ class Windows:
 
 
 @dataclass(frozen=True)
-class Holiday:
+class Holiday(Season):
     holiday: str
     country: str
     subdiv: str | None
@@ -183,7 +189,22 @@ def offset(value, name):
     raise ConfigError(f"{name}: expected a day count from 0 to 366")
 
 
+def flag(value, where):
+    if isinstance(value, str) and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    raise ConfigError(f"{where}: expected true or false")
+
+
 def season(spec, name):
+    dates = {key: value for key, value in spec.items() if key not in {"search", "delete"}}
+    return replace(
+        calendar(dates, name),
+        search=flag(spec.get("search", "true"), f"{name}.search"),
+        delete=flag(spec.get("delete", "true"), f"{name}.delete"),
+    )
+
+
+def calendar(spec, name):
     if "holiday" in spec:
         if spec.keys() - {"holiday", "country", "subdiv", "language", "before", "after"}:
             raise ConfigError(f"{name}: unexpected holiday field")
