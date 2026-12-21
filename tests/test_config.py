@@ -64,6 +64,17 @@ class Configuration(unittest.TestCase):
         self.assertEqual(cfg.instances[1].api_key, "other-token")
         self.assertNotIn("token", repr(cfg))
 
+    def test_conflicting_limits_on_default_port_aliases(self):
+        for base, alias in [
+            ("http://movies", "http://MOVIES:80/"),
+            ("https://[::1]/base", "https://[::1]:443/base/"),
+            ("http://movies:7878", "http://movies:07878"),
+        ]:
+            self.path.write_text(EXAMPLE.replace("http://Radarr:7878/base/", alias)
+                                 .replace("api_key: !secret", "max_deletions: 0\n    api_key: !secret"))
+            with patch.dict(os.environ, MOVIES_URL=base), self.assertRaisesRegex(ConfigError, "duplicate"):
+                load(self.root)
+
     def test_create_once(self):
         create(self.root)
         with self.assertRaises(ConfigError):

@@ -247,7 +247,13 @@ def normalize_url(url):
             and parts.port != 0
             and not re.search(r"[\s\\?#]", url)
         ):
-            return parts._replace(netloc=parts.netloc.lower()).geturl().rstrip("/")
+            host = parts.hostname
+            if ":" in host:
+                host = f"[{host}]"
+            default_port = 443 if parts.scheme == "https" else 80
+            if parts.port not in (None, default_port):
+                host += f":{parts.port}"
+            return parts._replace(netloc=host).geturl().rstrip("/")
     except ValueError:
         pass
     raise ConfigError("base_url must be an HTTP(S) URL without credentials, query or fragment")
