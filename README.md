@@ -17,13 +17,15 @@ Want *Elf* in December but not all summer? Tag it `christmas` in Radarr.
 | When | What happens to *Elf* |
 | --- | --- |
 | November 15 through January 5 | Seasonarr turns on monitoring and asks Radarr to find the movie if it’s missing. |
-| January 6 | Seasonarr turns off monitoring. It removes the file **only if it can verify that it requested that download**. |
+| January 6 | Seasonarr turns off monitoring and asks Radarr to delete the movie file. |
 | Next November 15 | The movie entry and tag are still there. Seasonarr looks for the movie again. |
 
-**No matching tag, no changes.** If you already have a copy, Seasonarr keeps that file. It still turns monitoring on and off for tagged titles.
+**No matching tag, no changes.** Each sync uses your calendar and the current state of Radarr and Sonarr. Seasonarr has no database and doesn’t track who downloaded a file.
 
-> [!IMPORTANT]
-> **Using Sonarr?** A tag schedules the **whole series**. Seasonarr can search for every missing, aired episode you’ve set to monitored. It can’t pick out just the Christmas episodes. Leave shows you follow year-round untagged.
+> [!WARNING]
+> **A seasonal tag authorizes deletion, even for files you already have.** If none of a title’s matching seasons are active, the next live sync removes its media files. In Sonarr this means **the whole tagged series**, including unmonitored episodes. Only monitored, aired episodes are requested when the season returns. A new download isn’t guaranteed.
+>
+> Upgrading from v0.1? [Review your tags before enabling the new behavior.](docs/guide.md#upgrading-from-v01)
 
 ## Quick start
 
@@ -68,7 +70,7 @@ In `compose.yaml`, set `TZ` to your time zone. The example runs daily at **3 AM*
 
 Start with a tag that isn’t already in use. If you’ve tagged a whole collection `christmas`, pick a different name like `winter-movies` in the settings first.
 
-Edit one title in Radarr or Sonarr, add the matching tag, and save. Seasonarr works with titles you’ve already added. If you’re adding a new movie, turn off the initial search so Seasonarr can request the download itself.
+Edit one title in Radarr or Sonarr, add the matching tag, and save. Seasonarr works with titles in your library. If you add a new movie outside its season, turn off the initial search to avoid downloading a file that will be deleted.
 
 Run these two checks:
 
@@ -85,7 +87,7 @@ INFO [preview] movies: 'Elf' (movie 42): search for missing file
 INFO radarr.movies: 1 matching entries
 ```
 
-Outside the season, expect `unmonitor` or just the match count. **If more titles match than you expected, check their tags before you continue.**
+Outside the season, look for `unmonitor` and `delete file`. If the title is already unmonitored and has no file, only the match count appears. **Check every planned deletion before you continue.**
 
 ### 4. Start the schedule
 
@@ -121,9 +123,9 @@ Now `special-night` runs from October 14 through December 11 every year. Both da
 
 ## What if I want to keep something?
 
-Add **`seasonarr-keep`** to the movie or series, or remove all matching tags. Do this before the next cleanup and leave the change in place through a live sync. Seasonarr leaves the files alone and forgets its download record. Set monitoring the way you want it in Radarr or Sonarr.
+Add **`seasonarr-keep`** or remove all matching tags before the next live sync. Seasonarr ignores the title while that’s true. Set monitoring the way you want it in Radarr or Sonarr. Turning monitoring off by itself does **not** protect a file.
 
-Seasonarr never deletes the movie or series entry. If it can’t verify a file, it leaves the file in place. [See how the checks work](docs/guide.md#how-file-removal-works).
+Seasonarr never deletes the movie or series entry. [See how file removal works](docs/guide.md#how-file-removal-works).
 
 ## Need a hand?
 

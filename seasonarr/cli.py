@@ -5,7 +5,6 @@ import fcntl
 import logging
 import os
 import signal
-import sqlite3
 import time
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +14,6 @@ from cronsim import CronSim, CronSimError
 
 from .api import ApiError
 from .config import ConfigError, create, load
-from .state import ledger
 from .sync import sync
 
 log = logging.getLogger("seasonarr")
@@ -27,7 +25,7 @@ def parse(argv):
         "--config-dir",
         type=Path,
         default=Path(os.getenv("SEASONARR_CONFIG_DIR", ".")),
-        help="directory containing seasonarr.yml and state.sqlite3",
+        help="directory containing seasonarr.yml",
     )
     sub = parser.add_subparsers(dest="action", required=True)
     config = sub.add_parser("config", help="create or validate the YAML file")
@@ -42,7 +40,7 @@ def parse(argv):
 
 
 def run(directory, service=None, preview=False):
-    # Lock the mounted directory itself; do not create a lock file in preview.
+    # Lock the directory for this run, without creating any files.
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
         try:
@@ -50,13 +48,19 @@ def run(directory, service=None, preview=False):
         except BlockingIOError:
             raise ConfigError("another sync is already running") from None
         config = load(directory)
+        # A rolling image upgrade must not silently change v0.1's deletion policy.
+        # Only check the legacy filename. Never open, update or create it.
+        if not preview and (directory / "state.sqlite3").exists():
+            raise ConfigError(
+                "Upgrading from v0.1: out-of-season tags now delete existing files. "
+                "Review sync --preview, then move state.sqlite3 out of the config directory."
+            )
 
         def check_config():
             if preview or load(directory) != config:
                 raise ConfigError("write blocked: preview or configuration changed during sync")
 
-        with ledger(directory, preview) as state:
-            return sync(config, state, service, before_write=check_config)
+        return sync(config, service, preview=preview, before_write=check_config)
     finally:
         os.close(fd)
 
@@ -66,8 +70,8 @@ def guarded(*args):
         return run(*args)
     except (ConfigError, ApiError) as e:
         log.error("%s", e)
-    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, AttributeError) as e:
-        log.error("%s: check storage, state and API responses; stopped", type(e).__name__)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as e:
+        log.error("%s: check configuration and API responses; stopped", type(e).__name__)
     return False
 
 

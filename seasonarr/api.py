@@ -55,7 +55,7 @@ class Arr:
                     headers,
                     method=method,
                 ),
-                timeout=120 if path == "release" else 30,
+                timeout=30,
             ) as response:
                 payload = response.read()
                 if not payload and method in ("PUT", "DELETE"):
@@ -64,7 +64,7 @@ class Arr:
         except HTTPError as e:
             raise ApiError(f"{method} {path}: HTTP {e.code}") from None
         except (OSError, ValueError, HTTPException) as e:
-            # Response bodies, redirects, release GUIDs and URLs may contain secrets.
+            # Response bodies, redirects and URLs may contain secrets.
             raise ApiError(f"{method} {path}: {type(e).__name__}") from None
 
     def check(self):
@@ -104,25 +104,15 @@ class Arr:
     def related(self, path, key):
         return rows(self.request("GET", path, **{self.parent_key: key}))
 
-    def history(self, key):
-        return self.related("history/" + self.kind, key)
-
-    def queued(self, key, episode):
-        queue = self.related("queue/details", key)
-        # A season pack or unknown mapping may cover any episode.
-        return any(
-            not self.tv or not q.get("episodeId") or q["episodeId"] == episode for q in queue
+    def search(self, ids):
+        if not ids or not all(map(positive, ids)):
+            raise ApiError("invalid search target")
+        command = (
+            {"name": "EpisodeSearch", "episodeIds": ids}
+            if self.tv
+            else {"name": "MoviesSearch", "movieIds": ids}
         )
-
-    def releases(self, key, episode):
-        query = {"episodeId": episode} if self.tv else {"movieId": key}
-        return rows(self.request("GET", "release", **query))
-
-    def grab(self, release):
-        payload = {"guid": release["guid"], "indexerId": release["indexerId"]}
-        result = self.request("POST", "release", payload)
-        if not isinstance(result, dict) or any(result.get(k) != v for k, v in payload.items()):
-            raise ApiError("release was not confirmed; not claiming it")
+        self.request("POST", "command", command)
 
     def delete_file(self, key):
         if not positive(key):

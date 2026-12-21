@@ -2,6 +2,17 @@
 
 [Quick start](../README.md#quick-start) · [Troubleshooting](#troubleshooting) · [Commands](#commands) · [File removal](#how-file-removal-works)
 
+## Upgrading from v0.1
+
+**Existing files are no longer protected by their download history.** A configured tag authorizes off-season removal. This includes previously imported files and replacements. Seasonarr no longer uses a database.
+
+1. Stop the scheduler with `docker compose stop seasonarr`.
+2. Pull the new image with `docker compose pull seasonarr`.
+3. Run `docker compose run --rm seasonarr sync --preview`. Review all seasonal tags, **including those in season today**. Their files may be removed after the season ends.
+4. For anything you want to keep, add `seasonarr-keep` or remove its seasonal tags. Repeat the preview.
+5. If `config/state.sqlite3` exists, move it out of the config directory. For example, run `mv -i config/state.sqlite3 ./seasonarr-v0.1.sqlite3`. The new version checks only for this filename and blocks live syncs while it is present. It never reads the old database.
+6. When you’re ready, run `docker compose up -d --force-recreate seasonarr`. The first live sync starts immediately.
+
 ## Troubleshooting
 
 Run `docker compose run --rm seasonarr sync --preview` from the folder that contains `compose.yaml`. Check the output for each app. The preview reads your settings and library but makes no changes.
@@ -12,11 +23,11 @@ Run `docker compose run --rm seasonarr sync --preview` from the folder that cont
 | A match, but no action | Seasonarr only lists necessary changes. A movie may already be available, queued, or unmonitored outside its season. Check the dates and time zone. |
 | `HTTP 401` or `HTTP 403` | Check the API key for that app. If you use a proxy, check that it allows the API request. Don’t post the key in a support request. |
 | `URLError`, a redirect, or `unexpected application` | Check the address, port, and any URL prefix. Use the [address the container can reach](#connecting-to-radarr-and-sonarr). |
-| `no eligible release` | Check an interactive search in Radarr or Sonarr. Seasonarr only requests approved results for the exact movie or a single episode. It skips season packs and multi-episode releases. |
-| `grab confirmed; waiting for import` | The app accepted the download. Check its queue and history. Seasonarr checks for the imported file on a later sync. |
-| `release ownership; keep any files` | Seasonarr is giving up its record for this download. It won’t remove the file. See [file removal](#how-file-removal-works). |
+| A search but no download | Seasonarr asks Radarr or Sonarr to search. Check that app’s availability settings, episode monitoring, quality profile, indexers, queue, and history. |
+| `keep file` with `download in progress` | Seasonarr found a queue entry. It checks again at the next sync. |
+| `Upgrading from v0.1` | Follow the [upgrade instructions](#upgrading-from-v01) before running a live sync. |
 | `another sync is already running` | Wait for the current sync to finish. Run only one scheduler per library. |
-| `PermissionError` | Check that the user in `compose.yaml` can read and write the `config` directory. The [quick start](../README.md#quick-start) sets this user in `.env`. |
+| `PermissionError` | Check that the user in `compose.yaml` can read the settings and access the `config` directory. Only creation of the settings file requires write access. The [quick start](../README.md#quick-start) sets this user in `.env`. |
 
 To get help, [open an issue](https://github.com/taylorcjensen/seasonarr/issues/new). Include what you expected, the versions of your apps, and relevant log lines. Remove API keys, private addresses, and personal paths first.
 
@@ -53,7 +64,7 @@ seasons:
     end: "11-02"
 ```
 
-Keep instance names and addresses stable. Seasonarr uses both to identify each library. If you rename a server or change its address, the new connection does not inherit its previous download records. Don’t list the same server twice.
+Instance names identify each app in the logs. Don’t list the same server twice.
 
 ### Keeping API keys private
 
@@ -94,17 +105,21 @@ Changes to `config/seasonarr.yml` take effect at the next sync without a restart
 
 ## How file removal works
 
-**A tag controls monitoring. A tag alone never authorizes deletion.** Seasonarr only asks Radarr or Sonarr to delete a specific file. It never removes a movie or series entry.
+Each sync evaluates the tags and dates again. No previous run or download record is required.
 
-1. When Seasonarr requests a download, it checks the app’s history for confirmation. It records that request in `/config/state.sqlite3`.
-2. After import, it matches the request to the download ID, import history, library entry, and file. It records a fingerprint based on the file ID, path, size, date added, and import record.
-3. After the season, it checks the current tags, monitoring, history, and file again. If the evidence doesn’t match, it leaves the file in place. It skips shared episode files and waits if a download is in progress.
+| Current state | Action |
+| --- | --- |
+| No configured tag, or `seasonarr-keep` is present | Leave monitoring and files alone. |
+| At least one matching season is active | Enable monitoring. Ask Radarr to search for an available missing movie or Sonarr to search for missing, aired, monitored episodes. Skip queued items. |
+| All matching seasons are inactive | Disable monitoring. Ask the app to delete the current movie file or all episode files for the tagged series. Keep the library entry and tags. |
 
-Existing files, independent downloads, and unrelated upgrades don’t become Seasonarr downloads. Missing history or incomplete information from a download client can prevent removal. A movie can be unmonitored and still have a file.
+**Off-season removal applies on the first run and every run after that.** It includes files you imported yourself, upgrades, late arrivals, and files on already unmonitored titles. A Sonarr file that contains several episodes is removed once. Even unmonitored episodes in a tagged series lose their files, but Seasonarr does not request them when the season returns.
 
-**To keep a title**, add `seasonarr-keep` or remove every matching tag before cleanup. Leave the change in place through a live sync. Seasonarr discards its download records for that title. It does not cancel downloads or restore old monitoring settings. Set monitoring in the original app as needed.
+Before deletion, Seasonarr checks the library entry, configured tags, local date, file association, and queue. A pending download delays removal. Seasonarr does not cancel downloads. It requests deletion by file ID through the app, never by filesystem path.
 
-Keep `config` on persistent local storage. Losing the database does not give Seasonarr permission to delete existing files. An unreadable database or invalid configuration stops the sync.
+**To keep a title**, add `seasonarr-keep` or remove every matching tag before cleanup. Leave it that way for as long as you want to keep the files. Set monitoring in the original app as needed. Seasonarr cannot restore a deleted copy or guarantee that a new copy will be available.
+
+Keep your YAML files on persistent storage. Once they exist, you can mount the config directory read-only. Invalid settings stop the sync.
 
 The checks use API metadata, not file contents. The final check and deletion are separate requests. Avoid competing automation or simultaneous edits on the same titles. Configure a recycle bin in Radarr or Sonarr if you want a recovery option.
 

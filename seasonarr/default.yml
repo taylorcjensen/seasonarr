@@ -11,6 +11,8 @@ sonarr:
     api_key: YOUR_SONARR_API_KEY
 
 # Each key is an exact tag. Dates are MM-DD, inclusive, in local time.
+# Outside these dates, Seasonarr deletes matching media files, even existing copies.
+# A Sonarr tag covers the whole series. Run sync --preview before starting.
 seasons:
   christmas:
     start: "11-15"

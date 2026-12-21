@@ -1,4 +1,4 @@
-"""Exercise the client paths and persisted state against in-memory v3 responses."""
+"""Run the same API paths in preview and live mode against a mutable library."""
 
 import tempfile
 import unittest
@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from seasonarr.api import Arr
-from seasonarr.config import Config, Instance, Window
-from seasonarr.state import ledger, scope
+from seasonarr.cli import run
+from seasonarr.config import Config, ConfigError, Instance, Window
 from seasonarr.sync import sync
 
 WINTER = datetime(2026, 12, 25, tzinfo=UTC)
@@ -25,51 +25,29 @@ class Fixture(Arr):
             title="Test",
             tags=[4],
             path="/library/Test",
-            monitored=False,
+            monitored=True,
             added="2026-01-01",
             tvdbId=20,
             tmdbId=30,
         )
-        self.part = (
-            dict(
-                id=9,
-                episodeNumber=2,
-                seasonNumber=1,
-                seriesId=1,
-                monitored=True,
-                airDateUtc="2026-02-01T12:00:00Z",
-            )
-            if tv
-            else self.parent
-        )
-        self.part.update(hasFile=False, isAvailable=True, episodeFileId=0, movieFileId=0)
-        self.history_rows = []
+        self.episodes = [dict(id=9, seriesId=1, monitored=True, airDateUtc="2026-02-01T12:00:00Z")]
+        self.target = self.episodes[0] if tv else self.parent
+        self.target.update(hasFile=True, isAvailable=True, episodeFileId=8, movieFileId=8)
+        self.file = {"id": 8, self.parent_key: 1, "path": "/library/Test/test.mkv"}
         self.queue = []
         self.writes = []
-        self.extra = []
-        self.release = dict(
-            guid="private-query",
-            indexerId=2,
-            indexer="test",
-            approved=True,
-            downloadAllowed=True,
-            rejected=False,
-            temporarilyRejected=False,
-            rejections=[],
-            mappedMovieId=1,
-            mappedSeriesId=1,
-            fullSeason=False,
-            mappedSeasonNumber=1,
-            mappedEpisodeNumbers=[2],
-        )
-        self.source = "InteractiveSearch"
-        self.target = {"seriesId": 1, "episodeId": 9} if tv else {"movieId": 1}
+        self.before_delete_check = None
+
+    def missing(self):
+        self.target.update(hasFile=False, movieFileId=0, episodeFileId=0)
 
     def request(self, method, path, body=None, **query):
         return deepcopy(self.response(method, path, body, query))
 
     def response(self, method, path, body, query):
         if method != "GET":
+            if self.before_write:
+                self.before_write()
             self.writes.append((method, path, body))
         if path == "system/status":
             return {"appName": self.instance.service.title()}
@@ -92,222 +70,206 @@ class Fixture(Arr):
             self.parent["monitored"] = body["monitored"]
             return []
         if path == "episode":
+            if query == {"episodeFileId": 8}:
+                return [e for e in self.episodes if e["episodeFileId"] == 8]
             assert query == {"seriesId": 1}
-            return [self.part, *self.extra]
-        if path == "episode/9":
-            return self.part
+            return self.episodes
         if path == "queue/details":
+            assert query == {self.parent_key: 1}
             return self.queue
-        if path == "history/" + self.kind:
-            return self.history_rows
-        if path == "release" and method == "GET":
-            assert query == ({"episodeId": 9} if self.tv else {"movieId": 1})
-            return [self.release]
-        if path == "release" and method == "POST":
-            assert body == {"guid": "private-query", "indexerId": 2}
-            self.history_rows.append(
-                dict(
-                    id=11,
-                    date=WINTER.isoformat(),
-                    eventType="grabbed",
-                    downloadId="demo",
-                    data={"guid": body["guid"], "indexer": "test", "releaseSource": self.source},
-                    **self.target,
-                )
-            )
-            return body
+        if path == "command" and method == "POST":
+            return {"id": 123, "status": "queued"}
         if path == self.file_kind + "/8":
             if method == "GET":
+                if self.before_delete_check:
+                    self.before_delete_check()
                 return self.file
             if method == "DELETE":
-                self.part.update(hasFile=False, movieFileId=0, episodeFileId=0)
+                self.missing()
                 return {}
         raise AssertionError((method, path, query))
-
-    def imported(self):
-        self.part.update(hasFile=True, movieFileId=8, episodeFileId=8)
-        self.file = dict(
-            id=8,
-            size=123,
-            path="/library/Test/test.mkv",
-            dateAdded=WINTER.isoformat(),
-            **{self.parent_key: 1},
-        )
-        self.history_rows.append(
-            dict(
-                id=12,
-                eventType="downloadFolderImported",
-                downloadId="demo",
-                data={"FileId": "8", "size": "123", "importedPath": self.file["path"]},
-                **self.target,
-            )
-        )
 
 
 class Lifecycle(unittest.TestCase):
     def setUp(self):
-        d = tempfile.TemporaryDirectory()
-        self.addCleanup(d.cleanup)
-        self.root = Path(d.name)
         self.api = Fixture()
 
     def run_at(self, now, preview=False, seasons=None):
         cfg = Config((self.api.instance,), SEASONS if seasons is None else seasons)
-        with patch("seasonarr.sync.Arr", return_value=self.api), ledger(self.root, preview) as db:
-            return sync(cfg, db, clock=lambda: now)
+        with patch("seasonarr.sync.Arr", return_value=self.api):
+            return sync(cfg, preview=preview, clock=lambda: now)
 
-    def receipts(self):
-        with ledger(self.root, True) as db:
-            return db.receipts(scope(self.api.instance))
-
-    def acquire(self):
-        self.assertTrue(self.run_at(WINTER))
-        self.assertEqual(self.api.writes[-1][0], "POST")
-        self.api.imported()
-        self.assertTrue(self.run_at(WINTER))
-        self.assertTrue(next(iter(self.receipts().values())).file)
-        self.assertNotIn("private-query", repr(self.receipts()))
-        self.api.writes.clear()
-
-    def lifecycle(self):
-        self.acquire()
-        with self.assertLogs("seasonarr", level="INFO") as output:
-            self.assertTrue(self.run_at(SPRING, preview=True))
-        self.assertIn("delete file 8", str(output.output))
-        self.assertFalse(self.api.writes)
-        self.assertTrue(self.receipts())
+    def test_existing_movie_removed_first_run_then_returns(self):
         self.assertTrue(self.run_at(SPRING))
         self.assertEqual(
-            [w[:2] for w in self.api.writes],
-            [("PUT", self.api.kind + "/editor"), ("DELETE", self.api.file_kind + "/8")],
+            self.api.writes,
+            [
+                ("PUT", "movie/editor", {"movieIds": [1], "monitored": False}),
+                ("DELETE", "moviefile/8", None),
+            ],
         )
-        self.assertFalse(self.receipts())
-        self.assertFalse(self.api.part["hasFile"])
         self.assertEqual(self.api.parent["tags"], [4])
         self.api.writes.clear()
-        self.run_at(SPRING)
-        self.assertFalse(self.api.writes)
+        self.assertTrue(self.run_at(SPRING))
+        self.assertEqual(self.api.writes, [])
+        self.assertTrue(self.run_at(WINTER.replace(year=2027)))
+        self.assertEqual(
+            self.api.writes,
+            [
+                ("PUT", "movie/editor", {"movieIds": [1], "monitored": True}),
+                ("POST", "command", {"name": "MoviesSearch", "movieIds": [1]}),
+            ],
+        )
 
-    def test_radarr_cycle(self):
-        self.lifecycle()
+    def test_late_import_removed_even_if_unmonitored(self):
+        self.api.parent["monitored"] = False
+        self.assertTrue(self.run_at(SPRING))
+        self.assertEqual(self.api.writes, [("DELETE", "moviefile/8", None)])
 
-    def test_sonarr_cycle(self):
-        self.api = Fixture(True)
-        self.lifecycle()
-        self.assertTrue(self.api.part["monitored"])
+    def test_preview_shows_deletion_without_writes(self):
+        for tv in (True, False):
+            self.api = Fixture(tv)
+            with self.assertLogs("seasonarr", level="INFO") as output:
+                self.assertTrue(self.run_at(SPRING, preview=True))
+            self.assertIn("unmonitor", str(output.output))
+            self.assertIn("delete file 8", str(output.output))
+            self.assertEqual(self.api.writes, [])
 
-    def test_new_preview_creates_no_state(self):
-        self.run_at(WINTER, True)
-        self.assertFalse(self.api.writes)
-        self.assertFalse(list(self.root.iterdir()))
-
-    def test_untagged_unrelated_or_keep(self):
-        for tags in [[], [7], [4, 6], [4, 99]]:
+    def test_no_matching_tag_or_keep_override(self):
+        for tags in ([], [7], [4, 6], [4, 99], None):
             self.api.parent["tags"] = tags
-            self.run_at(WINTER)
-            self.assertFalse(self.api.writes)
-
-    def test_removing_tag_forgets_even_if_readded(self):
-        self.acquire()
-        self.api.parent["tags"] = []
-        self.run_at(SPRING)
-        self.assertFalse(self.api.writes)
-        self.assertFalse(self.receipts())
+            self.assertTrue(self.run_at(SPRING))
         self.api.parent["tags"] = [4]
-        self.run_at(SPRING)
-        self.assertTrue(self.api.part["hasFile"])
+        self.assertTrue(self.run_at(SPRING, seasons={}))
+        self.assertEqual(self.api.writes, [])
 
-    def test_removed_season_forgets(self):
-        self.acquire()
-        self.run_at(SPRING, seasons={})
-        self.assertFalse(self.receipts())
-        self.assertFalse(self.api.writes)
+    def test_any_active_tag_wins(self):
+        self.api.parent["tags"] = [4, 5, 7]
+        self.assertTrue(self.run_at(SPRING))
+        self.assertTrue(self.run_at(WINTER))
+        self.assertEqual(self.api.writes, [])
 
-    def test_overlap(self):
-        self.acquire()
-        self.api.parent["tags"].append(5)
-        self.run_at(SPRING)
-        self.assertFalse(self.api.writes)
-        self.assertTrue(self.receipts())
+    def test_no_search_for_unavailable_or_queued_movie(self):
+        self.api.missing()
+        self.api.parent["isAvailable"] = False
+        self.assertTrue(self.run_at(WINTER))
+        self.api.parent["isAvailable"] = True
+        self.api.queue = [{"movieId": 1}]
+        self.assertTrue(self.run_at(WINTER))
+        self.assertEqual(self.api.writes, [])
 
-    def test_existing_file_never_owned(self):
-        self.api.imported()
-        self.run_at(WINTER)
-        self.run_at(SPRING)
-        self.assertTrue(self.api.part["hasFile"])
-        self.assertFalse(self.receipts())
+    def test_wait_for_download_before_removing(self):
+        self.api.queue = [{"movieId": 1}]
+        self.assertTrue(self.run_at(SPRING))
+        self.assertTrue(self.api.target["hasFile"])
+        self.api.queue = []
+        self.assertTrue(self.run_at(SPRING))
+        self.assertFalse(self.api.target["hasFile"])
 
-    def test_replacement(self):
-        self.acquire()
-        self.api.file["dateAdded"] = SPRING.isoformat()
-        self.run_at(SPRING)
-        self.assertTrue(self.api.part["hasFile"])
-        self.assertFalse(self.receipts())
+    def test_change_before_delete_aborts(self):
+        for change in [
+            dict(tags=[]),
+            dict(tags=[4, 5]),
+            dict(tags=[4, 6]),
+            dict(path="/other"),
+            dict(movieFileId=55),
+            dict(monitored=True),
+            dict(tmdbId=90),
+        ]:
+            with self.subTest(change=change), self.assertLogs("seasonarr", level="ERROR"):
+                self.api = Fixture()
+                self.api.before_delete_check = lambda change=change: self.api.parent.update(change)
+                self.assertFalse(self.run_at(SPRING))
+                self.assertTrue(self.api.target["hasFile"])
 
-    def test_missing_database(self):
-        self.acquire()
-        (self.root / "state.sqlite3").unlink()
-        self.run_at(SPRING)
-        self.assertTrue(self.api.part["hasFile"])
+    def test_different_parent_never_deleted(self):
+        for tv in (True, False):
+            self.api = Fixture(tv)
+            self.api.file[self.api.parent_key] = 42
+            with self.assertLogs("seasonarr", level="ERROR"):
+                self.assertFalse(self.run_at(SPRING))
+            self.assertTrue(self.api.target["hasFile"])
 
-    def test_missing_history(self):
-        self.acquire()
-        self.api.history_rows.clear()
-        self.run_at(SPRING)
-        self.assertTrue(self.api.part["hasFile"])
-
-    def test_unrelated_import_before_first_observation(self):
-        self.run_at(WINTER)
-        self.api.imported()
-        self.api.history_rows[-1]["downloadId"] = "someone else"
-        self.run_at(SPRING)
-        self.assertTrue(self.api.part["hasFile"])
-
-    def test_pending_does_not_repeat_search(self):
-        self.run_at(WINTER)
-        self.api.writes.clear()
-        self.run_at(WINTER)
-        self.assertFalse(self.api.writes)
-
-    def test_cannot_claim_rss_grab(self):
-        self.api.source = "Rss"
-        self.run_at(WINTER)
-        self.assertFalse(self.receipts())
-
-    def test_queue_blocks_removal(self):
-        self.acquire()
-        self.api.queue.append({"movieId": 1})
-        self.run_at(SPRING)
-        self.assertTrue(self.api.part["hasFile"])
-
-    def test_mismatched_mapping_rejected(self):
-        self.api.release["mappedMovieId"] = 2
-        self.run_at(WINTER)
-        self.assertNotIn("POST", [w[0] for w in self.api.writes])
-
-    def test_sonarr_pack_and_shared_file(self):
+    def test_tv_removes_shared_file_once(self):
         self.api = Fixture(True)
-        self.api.release["fullSeason"] = True
-        self.run_at(WINTER)
-        self.assertFalse(self.receipts())
-        self.api.release["fullSeason"] = False
-        self.acquire()
-        self.api.extra.append(dict(self.api.part, id=10))
-        self.run_at(SPRING)
-        self.assertTrue(self.api.part["hasFile"])
+        self.api.episodes.append(dict(self.api.target, id=10))
+        self.assertTrue(self.run_at(SPRING))
+        self.assertEqual(
+            self.api.writes,
+            [
+                ("PUT", "series/editor", {"seriesIds": [1], "monitored": False}),
+                ("DELETE", "episodefile/8", None),
+            ],
+        )
 
-    def test_tag_removed_immediately_before_delete(self):
-        self.acquire()
-        original = self.api.history
-
-        def concurrent_change(key):
-            if not self.api.parent["monitored"]:
-                self.api.parent["tags"] = []
-            return original(key)
-
-        with (
-            patch.object(self.api, "history", side_effect=concurrent_change),
-            self.assertLogs("seasonarr", level="ERROR"),
-        ):
+    def test_changed_episode_mapping(self):
+        self.api = Fixture(True)
+        self.api.before_delete_check = lambda: self.api.target.update(seriesId=2)
+        with self.assertLogs("seasonarr", level="ERROR"):
             self.assertFalse(self.run_at(SPRING))
-        self.assertTrue(self.api.part["hasFile"])
+        self.assertTrue(self.api.target["hasFile"])
+
+    def test_tv_search_only_missing_aired_monitored_not_queued(self):
+        self.api = Fixture(True)
+        self.api.missing()
+        self.api.episodes.extend(
+            [
+                dict(self.api.target, id=10, monitored=False),
+                dict(self.api.target, id=11, airDateUtc="2030-01-01T00:00:00Z"),
+                dict(self.api.target, id=12, episodeFileId=11, hasFile=True),
+                dict(self.api.target, id=13),
+            ]
+        )
+        self.api.queue = [{"episodeId": 13}]
+        self.assertTrue(self.run_at(WINTER, preview=True))
+        self.assertEqual(self.api.writes, [])
+        self.assertTrue(self.run_at(WINTER))
+        self.assertEqual(
+            self.api.writes, [("POST", "command", {"name": "EpisodeSearch", "episodeIds": [9]})]
+        )
+
+    def test_unknown_queue_mapping_blocks_tv_remove_and_search(self):
+        self.api = Fixture(True)
+        self.api.queue = [{"seriesId": 1}]
+        self.api.parent["monitored"] = False
+        self.assertTrue(self.run_at(SPRING))
+        self.api.missing()
+        self.api.parent["monitored"] = True
+        self.assertTrue(self.run_at(WINTER))
+        self.assertEqual(self.api.writes, [])
+
+    def test_legacy_auto_upgrade_cannot_silently_delete_existing_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "seasonarr.yml").write_text(
+                "radarr:\n  test: {base_url: 'http://lab', api_key: test}\nseasons: {}\n"
+            )
+            legacy = root / "state.sqlite3"
+            legacy.write_bytes(b"not a database")
+            with patch("seasonarr.sync.Arr", return_value=self.api):
+                self.assertTrue(run(root, preview=True))
+                with self.assertRaisesRegex(ConfigError, "Upgrading"):
+                    run(root)
+            self.assertEqual(legacy.read_bytes(), b"not a database")
+            self.assertEqual(self.api.writes, [])
+
+    def test_cli_needs_no_writable_state_and_rechecks_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "seasonarr.yml"
+            path.write_text(
+                "radarr:\n  test: {base_url: 'http://lab', api_key: test}\nseasons:\n  christmas: {start: '01-01', end: '12-31'}\n"
+            )
+
+            def client(instance, before_write):
+                self.api.before_write = before_write
+                return self.api
+
+            self.api.missing()
+            with patch("seasonarr.sync.Arr", side_effect=client):
+                self.assertTrue(run(root, preview=True))
+                self.assertTrue(run(root))
+                self.assertEqual(list(root.iterdir()), [path])
+                path.write_text(path.read_text().replace("christmas:", "spring:"))
+                with self.assertRaises(ConfigError):
+                    self.api.before_write()

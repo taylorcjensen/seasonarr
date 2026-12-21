@@ -1,13 +1,10 @@
-"""Synchronize only explicitly tagged library entries."""
+"""Evaluate the calendar against the current library. No previous run is required."""
 
 import logging
-from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-from .api import ApiError, Arr, positive
+from .api import ApiError, Arr, positive, rows
 from .config import KEEP
-from .evidence import approved, confirmed_grab, eligible_episode, proof
-from .state import digest, scope
 
 log = logging.getLogger("seasonarr")
 
@@ -23,45 +20,43 @@ def labels(item, tags, seasons):
     return assigned.intersection(seasons)
 
 
-def identity(item, tv):
-    external = item["tvdbId" if tv else "tmdbId"]
-    if not positive(external) or not item["path"] or not item["added"]:
-        raise ApiError("missing library identity")
-    return digest(item["id"], external, item["path"], item["added"])
-
-
 def file_id(target, tv):
     key = target["episodeFileId" if tv else "movieFileId"]
-    if (not positive(key) and not (type(key) is int and key == 0)) or target["hasFile"] is not bool(
-        key
-    ):
+    if type(key) is not int or key < 0 or target["hasFile"] is not bool(key):
         raise ApiError("inconsistent file metadata; refresh the entry")
     return key
 
 
+def eligible_episode(episode, now):
+    return (
+        episode.get("monitored") is True
+        and episode.get("airDateUtc")
+        and datetime.fromisoformat(episode["airDateUtc"]) <= now
+        and not file_id(episode, True)
+    )
+
+
 class Entry:
-    def __init__(self, api, ledger, seasons, item, matched, now, clock):
+    def __init__(self, api, seasons, item, matched, clock, preview):
         self.api = api
-        self.ledger = ledger
-        self.source = scope(api.instance)
         self.seasons = seasons
         self.key = item["id"]
-        self.identity = identity(item, api.tv)
+        self.original = item
         self.matched = matched
-        self.now = now
         self.clock = clock
-        self.active = any(seasons[label].includes(now.date()) for label in matched)
+        self.now = clock()
+        self.active = any(seasons[label].includes(self.now.date()) for label in matched)
+        self.preview = preview
         self.prefix = f"{api.instance.name}: {item['title']!r} ({api.kind} {self.key})"
-        self.preview = ledger.preview
 
-    def report(self, message, episode=0):
-        suffix = f" episode {episode}" if episode else ""
-        log.info("%s%s%s: %s", "[preview] " if self.preview else "", self.prefix, suffix, message)
+    def report(self, message):
+        log.info("%s%s: %s", "[preview] " if self.preview else "", self.prefix, message)
 
     def fresh(self, expected=None):
         current = self.api.one(self.api.kind, self.key)
+        fields = ("tvdbId" if self.api.tv else "tmdbId", "path", "added")
         if (
-            identity(current, self.api.tv) != self.identity
+            any(not current.get(k) or current[k] != self.original.get(k) for k in fields)
             or labels(current, self.api.tags(), self.seasons) != self.matched
             or type(current["monitored"]) is not bool
             or (expected is not None and current["monitored"] is not expected)
@@ -70,7 +65,7 @@ class Entry:
             raise ApiError("entry, tags, monitoring or day changed during sync; skipping")
         return current
 
-    def run(self, receipts):
+    def run(self):
         current = self.fresh()
         if current["monitored"] != self.active:
             self.report("monitor" if self.active else "unmonitor")
@@ -78,176 +73,115 @@ class Entry:
                 self.api.monitor(self.key, self.active)
                 current = self.fresh(self.active)
 
-        if self.api.tv:
-            episodes = self.api.related("episode", self.key)
-            targets = {x["id"]: x for x in episodes}
-            if len(targets) != len(episodes) or any(
-                not positive(x["id"]) or x["seriesId"] != self.key for x in episodes
-            ):
-                raise ApiError("inconsistent episode list")
-        else:
-            targets = {0: current}
-
-        for episode, receipt in receipts.items():
-            if (
-                episode not in targets
-                or receipt.identity != self.identity
-                or not self.matched.intersection(receipt.tags)
-            ):
-                self.forget(episode)
-                continue
-            key = file_id(targets[episode], self.api.tv)
-            if key:
-                self.reconcile(episode, key, receipt)
-            elif receipt.file or self.now - datetime.fromisoformat(receipt.created) > timedelta(
-                days=7
-            ):
-                # Do not claim a later download after a file disappears or a grab goes stale.
-                self.forget(episode)
-            else:
-                self.report("waiting for import", episode)
-
-        if not self.active:
+        if not self.api.tv:
+            key = file_id(current, False)
+            if not self.active and key:
+                self.remove(key, None)
+            elif self.active and not key and current.get("isAvailable") is True:
+                self.search()
             return
-        if not self.api.tv and current.get("isAvailable") is not True:
-            return
-        for episode, target in targets.items():
-            if episode in receipts or file_id(target, self.api.tv):
-                continue
-            if episode and not eligible_episode(target, self.now):
-                continue
-            self.acquire(episode, target)
 
-    def forget(self, episode):
-        self.ledger.forget(self.source, self.key, episode)
-        self.report("release ownership; keep any files", episode)
-
-    def reconcile(self, episode, key, receipt):
-        file = self.api.one(self.api.file_kind, key)
-        stamp = proof(receipt, self.api.history(self.key), self.key, episode, file)
-        if not stamp:
-            self.forget(episode)
-            return
-        if receipt.file is None:
-            self.report(f"verified import of file {key}", episode)
-            receipt = replace(receipt, file=stamp)
-            self.ledger.put(self.source, self.key, episode, receipt)
         if self.active:
+            self.search()
             return
-        if self.api.queued(self.key, episode):
-            self.report("keep: download in progress", episode)
-            return
-        # Re-read evidence, including live authorization, immediately before DELETE.
-        history = self.api.history(self.key)
-        file = self.api.one(self.api.file_kind, key)
-        if episode:
-            related = self.api.related("episode", self.key)
-            owners = [e for e in related if file_id(e, True) == key]
-            if len(owners) != 1 or owners[0]["id"] != episode or owners[0]["seriesId"] != self.key:
-                self.report("keep: shared or remapped episode file", episode)
-                self.forget(episode)
-                return
-        current = self.fresh(None if self.preview else False)
-        if (
-            not episode
-            and file_id(current, False) != key
-            or proof(receipt, history, self.key, episode, file) != stamp
+
+        # Two episodes can refer to the same file. Delete that file only once.
+        files = {}
+        for episode in self.episodes():
+            if key := file_id(episode, True):
+                files.setdefault(key, set()).add(episode["id"])
+        for key, owners in files.items():
+            self.remove(key, owners)
+
+    def episodes(self):
+        episodes = self.api.related("episode", self.key)
+        if len({e["id"] for e in episodes}) != len(episodes) or any(
+            not positive(e["id"]) or e["seriesId"] != self.key for e in episodes
         ):
-            self.forget(episode)
+            raise ApiError("inconsistent episode list")
+        return episodes
+
+    def search(self):
+        queue = self.api.related("queue/details", self.key)
+        # An unknown episode mapping can be a season pack.
+        queued = {q.get("episodeId") for q in queue}
+        if queued and (not self.api.tv or not all(map(positive, queued))):
+            self.report("already queued")
             return
-        self.report(f"delete file {key} {file['path']!r}", episode)
+        if self.api.tv:
+            ids = [
+                e["id"]
+                for e in self.episodes()
+                if e["id"] not in queued and eligible_episode(e, self.now)
+            ]
+            if not ids:
+                return
+            self.fresh(None if self.preview else True)
+            self.report(f"search for missing episode IDs {ids}")
+        else:
+            current = self.fresh(None if self.preview else True)
+            if file_id(current, False) or current.get("isAvailable") is not True:
+                return
+            ids = [self.key]
+            self.report("search for missing file")
+        if not self.preview:
+            self.api.search(ids)
+
+    def remove(self, key, owners):
+        # File IDs come from the current movie or episode list, never from history.
+        file = self.api.one(self.api.file_kind, key)
+        if file.get(self.api.parent_key) != self.key or not file.get("path"):
+            raise ApiError("file does not match this entry; skipping")
+        if self.api.tv:
+            linked = rows(self.api.request("GET", "episode", episodeFileId=key))
+            if {e["id"] for e in linked} != owners or any(
+                e.get("seriesId") != self.key or file_id(e, True) != key for e in linked
+            ):
+                raise ApiError("episode mapping changed; skipping")
+        queue = self.api.related("queue/details", self.key)
+        if any(
+            not owners or not positive(q.get("episodeId")) or q["episodeId"] in owners
+            for q in queue
+        ):
+            self.report(f"keep file {key}: download in progress")
+            return
+        current = self.fresh(None if self.preview else False)
+        if not self.api.tv and file_id(current, False) != key:
+            raise ApiError("movie file changed; skipping")
+        self.report(f"delete file {key} {file['path']!r}")
         if not self.preview:
             self.api.delete_file(key)
-            self.ledger.forget(self.source, self.key, episode)
-
-    def acquire(self, episode, target):
-        if self.api.queued(self.key, episode):
-            self.report("already queued", episode)
-            return
-        self.report("search for missing file", episode)
-        if self.preview:
-            return
-        releases = self.api.releases(self.key, episode)
-        release = next(
-            (r for r in releases if approved(r, self.key, target if episode else None)), None
-        )
-        if not release:
-            self.report("no eligible release", episode)
-            return
-        history = self.api.history(self.key)
-        if self.api.queued(self.key, episode):
-            return
-        current = self.fresh(True)
-        if episode:
-            latest = self.api.one("episode", episode)
-            if (
-                latest["seriesId"] != self.key
-                or not eligible_episode(latest, self.now)
-                or not approved(release, self.key, latest)
-                or file_id(latest, True)
-            ):
-                return
-        elif file_id(current, False) or current.get("isAvailable") is not True:
-            return
-        self.api.grab(release)
-        receipt = confirmed_grab(
-            history,
-            self.api.history(self.key),
-            self.key,
-            episode,
-            self.identity,
-            self.matched,
-            release,
-            self.now,
-        )
-        if receipt:
-            self.ledger.put(self.source, self.key, episode, receipt)
-            self.report("grab confirmed; waiting for import", episode)
-        else:
-            self.report("grab not attributable; will not delete", episode)
 
 
-def run_instance(api, ledger, seasons, clock):
-    source = scope(api.instance)
-    receipts = ledger.receipts(source)
+def run_instance(api, seasons, clock, preview):
     tags = api.tags()
     library = api.library()
     keys = {item["id"] for item in library}
     if len(keys) != len(library) or not all(map(positive, keys)):
         raise ApiError("invalid library")
-    managed = {item["id"]: labels(item, tags, seasons) for item in library}
-    by_parent = {}
-    for (key, episode), receipt in receipts.items():
-        if managed.get(key):
-            by_parent.setdefault(key, {})[episode] = receipt
-        else:
-            ledger.forget(source, key, episode)
-            log.info(
-                "%s%s: release ownership of %s %s; no media changes",
-                "[preview] " if ledger.preview else "",
-                api.instance.name,
-                api.kind,
-                key,
-            )
     success = True
     count = 0
     for item in library:
-        key = item["id"]
-        if not managed[key]:
+        matched = labels(item, tags, seasons)
+        if not matched:
             continue
         count += 1
         try:
-            entry = Entry(api, ledger, seasons, item, managed[key], clock(), clock)
-            entry.run(by_parent.get(key, {}))
+            Entry(api, seasons, item, matched, clock, preview).run()
         except ApiError as e:
-            log.error("%s %s: %s", api.kind, key, e)
+            log.error("%s %s: %s", api.kind, item["id"], e)
             success = False
     log.info("%s.%s: %d matching entries", api.instance.service, api.instance.name, count)
     return success
 
 
 def sync(
-    config, ledger, service=None, clock=lambda: datetime.now(UTC).astimezone(), before_write=None
+    config,
+    service=None,
+    *,
+    preview=False,
+    clock=lambda: datetime.now(UTC).astimezone(),
+    before_write=None,
 ):
     instances = [
         Arr(i, before_write) for i in config.instances if not service or service == i.service
@@ -256,9 +190,8 @@ def sync(
         raise ApiError("no configured instances for selected service")
     for api in instances:
         api.check()
-    ledger.retire_instances({scope(i) for i in config.instances})
     success = True
     for api in instances:
-        if not run_instance(api, ledger, config.seasons, clock):
+        if not run_instance(api, config.seasons, clock, preview):
             success = False
     return success
