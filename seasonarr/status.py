@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from .api import ApiError, Arr, positive
 from .config import KEEP, ConfigError
+from .sizes import format_bytes
 from .sync import eligible_episode, file_id
 
 
@@ -47,6 +48,21 @@ def details(api, item, matched, excluded, seasons, now):
     }
 
 
+def storage(item, tv):
+    # Sonarr sums EpisodeFiles by series (not episode links); Radarr exposes
+    # its file total on the movie itself. No per-file requests are needed.
+    if not tv and item.get("hasFile") is False:
+        return 0
+    stats = item.get("statistics") if tv else item
+    size = stats.get("sizeOnDisk") if isinstance(stats, dict) else None
+    return size if type(size) is int and size >= 0 else None
+
+
+def add_size(row, size):
+    total = row["size_bytes"]
+    row["size_bytes"] = None if total is None or size is None else total + size
+
+
 def snapshot(api, seasons, season, now):
     api.check()
     tags = api.tags()
@@ -61,12 +77,14 @@ def snapshot(api, seasons, season, now):
         assigned = {tags[t] for t in item["tags"]}
         matched = assigned.intersection(seasons)
         excluded = KEEP in assigned
+        size = storage(item, api.tv)
         for tag in matched:
-            count = counts.setdefault(tag, {"total": 0, "excluded": 0})
+            count = counts.setdefault(tag, {"total": 0, "excluded": 0, "size_bytes": 0})
+            add_size(count, size)
             count["total"] += 1
             count["excluded"] += int(excluded)
         if season in matched:
-            items.append(details(api, item, matched, excluded, seasons, now))
+            items.append(dict(details(api, item, matched, excluded, seasons, now), size_bytes=size))
     return counts, items
 
 
@@ -78,7 +96,9 @@ def status(config, season=None) -> dict:
     now = datetime.now(UTC).astimezone()
     seasons = {}
     for tag, window in config.seasons.items():
-        seasons[tag] = dict(calendar(window, now.date()), movies=0, series=0, excluded=0)
+        seasons[tag] = dict(
+            calendar(window, now.date()), movies=0, series=0, excluded=0, size_bytes=0
+        )
     ok = not any(row["error"] for row in seasons.values())
     instances = []
     for instance in config.instances:
@@ -90,6 +110,8 @@ def status(config, season=None) -> dict:
         except (ApiError, OSError, KeyError, TypeError, ValueError, AttributeError) as e:
             # Only the client's sanitized errors are safe to display.
             row["error"] = str(e) if isinstance(e, ApiError) else "invalid API response"
+            for summary in seasons.values():
+                summary["size_bytes"] = None
             ok = False
             continue
         row.update(connected=True, counts=counts)
@@ -98,6 +120,7 @@ def status(config, season=None) -> dict:
         for tag, count in counts.items():
             seasons[tag]["series" if api.tv else "movies"] += count["total"]
             seasons[tag]["excluded"] += count["excluded"]
+            add_size(seasons[tag], count["size_bytes"])
     return dict(
         ok=ok, date=now.date().isoformat(), season=season, instances=instances, seasons=seasons
     )
@@ -111,6 +134,8 @@ def format_status(result) -> str:
     if not result["ok"]:
         lines.append("Incomplete status: counts cover connected instances only.")
     for tag, row in result["seasons"].items():
+        size = row["size_bytes"]
+        footprint = "size unknown" if size is None else format_bytes(size)
         state = {True: "active", False: "inactive", None: "unknown"}[row["active"]]
         change = "no upcoming change"
         if row["next_change"]:
@@ -118,7 +143,7 @@ def format_status(result) -> str:
             change = f"{action} {row['next_change']}"
         lines.append(
             f"{tag}: {state}, {row['error'] or change} · {row['movies']} movies, "
-            f"{row['series']} series ({row['excluded']} excluded)"
+            f"{row['series']} series ({row['excluded']} excluded) · {footprint}"
         )
     if result["season"] is not None:
         lines.append(f"\n{result['season']} (series missing = aired, monitored episodes)")

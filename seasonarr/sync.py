@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 
 from .api import ApiError, Arr, positive, rows
 from .config import KEEP, ConfigError
+from .report import InstanceResult
+from .sizes import format_bytes
 
 log = logging.getLogger("seasonarr")
 
@@ -61,7 +63,8 @@ class SearchPacer:
 
 
 class Entry:
-    def __init__(self, api, seasons, item, matched, clock, preview, pacer):
+    def __init__(self, api, seasons, item, matched, clock, preview, pacer, result):
+        self.result = result
         self.api = api
         self.seasons = seasons
         self.key = item["id"]
@@ -199,9 +202,17 @@ class Entry:
         current = self.fresh(None if self.preview else False)
         if not self.api.tv and file_id(current, False) != key:
             raise ApiError("movie file changed; skipping")
-        self.report(f"delete file {key} {file['path']!r}", linked)
+        size = file.get("size")
+        if type(size) is not int or size < 0:
+            size = None
         if not self.preview:
             self.api.delete_file(key)
+        self.result.record(
+            "delete", id=self.key, title=self.original["title"], file_id=key, size_bytes=size,
+            episodes=[episode_name(e) for e in linked or []],
+        )
+        amount = "size unknown" if size is None else format_bytes(size)
+        self.report(f"delete file {key} ({amount}) {file['path']!r}", linked)
 
 
 def ensure_tags(api, seasons, tags, preview):
@@ -230,7 +241,8 @@ def ensure_tags(api, seasons, tags, preview):
         current = verified
 
 
-def run_instance(api, seasons, clock, preview):
+def run_instance(api, seasons, clock, preview, result=None):
+    result = result or InstanceResult(api.instance.service, api.instance.name)
     tags = api.tags()
     library = api.library()
     keys = {item["id"] for item in library}
@@ -247,11 +259,13 @@ def run_instance(api, seasons, clock, preview):
             continue
         count += 1
         try:
-            Entry(api, seasons, item, matched, clock, preview, pacer).run()
+            Entry(api, seasons, item, matched, clock, preview, pacer, result).run()
         except ApiError as e:
             log.error("%s %s: %s", api.kind, item["id"], e)
             success = False
-    log.info("%s.%s: %d matching entries", api.instance.service, api.instance.name, count)
+    log.info(
+        "%s.%s: %d matching entries; %s", result.service, result.name, count, result.totals(preview)
+    )
     return success
 
 

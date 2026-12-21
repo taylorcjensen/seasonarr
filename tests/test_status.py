@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 from seasonarr.api import ApiError, Arr
 from seasonarr.config import KEEP, Config, ConfigError, Instance, Window
+from seasonarr.sizes import format_bytes
 from seasonarr.status import calendar, format_status, status
 
 
@@ -71,10 +72,32 @@ class Status(unittest.TestCase):
         self.assertIn("excluded by seasonarr-keep", human)
         self.assertIn("'Ice': monitored", human)
 
+    def test_storage_counts_shared_file_once_per_tag(self):
+        self.movie.update(hasFile=True, movieFileId=5, sizeOnDisk=512)
+        self.show.update(statistics={"sizeOnDisk": 1024, "episodeFileCount": 2})
+        result = status(self.config, "winter")
+        for row in result["seasons"].values():
+            self.assertEqual(row["size_bytes"], 1536)
+        self.assertEqual(result["instances"][1]["items"][0]["size_bytes"], 1024)
+        self.assertIn("1.5 KiB", format_status(result))
+        self.assertEqual(format_bytes(0), "0 B")
+        self.assertEqual(format_bytes(1024**3), "1.0 GiB")
+
+    def test_unknown_storage(self):
+        self.show.update(statistics={"sizeOnDisk": 1024})
+        self.movie.update(hasFile=True, movieFileId=5)
+        for size in (None, -1, True, "1024"):
+            self.movie["sizeOnDisk"] = size
+            result = status(self.config)
+            self.assertIsNone(result["seasons"]["winter"]["size_bytes"])
+            self.assertIn("size unknown", format_status(result))
+
     def test_partial_outage(self):
+        self.show.update(statistics={"sizeOnDisk": 1024})
         self.down = True
         result = status(self.config, "winter")
         self.assertFalse(result["ok"])
+        self.assertIsNone(result["seasons"]["winter"]["size_bytes"])
         self.assertIn("HTTP 503", format_status(result))
         self.assertEqual(result["seasons"]["winter"]["series"], 1)
         self.assertNotIn("secret", json.dumps(result))
