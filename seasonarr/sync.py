@@ -2,6 +2,7 @@
 
 import logging
 import time
+from copy import copy
 from datetime import UTC, datetime
 
 from .api import ApiError, Arr, positive, rows
@@ -65,6 +66,8 @@ class SearchPacer:
 class Entry:
     def __init__(self, api, seasons, item, matched, clock, preview, pacer, result):
         self.result = result
+        self.planning = False
+        self.allowed_files = None
         self.api = api
         self.seasons = seasons
         self.key = item["id"]
@@ -83,6 +86,8 @@ class Entry:
             self.prefix += f" ({api.kind} {self.key})"
 
     def report(self, message, episodes=None):
+        if self.planning:
+            return
         prefix = ("[preview] " if self.preview else "") + self.prefix
         if episodes:
             message += ": " + ", ".join(map(episode_name, episodes))
@@ -207,6 +212,8 @@ class Entry:
         current = self.fresh(None if self.preview else False)
         if not self.api.tv and file_id(current, False) != key:
             raise ApiError("movie file changed; skipping")
+        if self.allowed_files is not None and (self.key, key) not in self.allowed_files:
+            raise ApiError("new removal outside the deletion plan; skipping")
         size = file.get("size")
         if type(size) is not int or size < 0:
             size = None
@@ -248,6 +255,21 @@ def ensure_tags(api, seasons, tags, preview, result):
         current = verified
 
 
+def cleanup_plan(entries, result, limit):
+    """Use the normal read-only checks. A later change can shrink but never expand the plan."""
+    plan = InstanceResult(result.service, result.name)
+    for entry in entries:
+        if entry.active or not entry.allow_delete:
+            continue
+        probe = copy(entry)
+        probe.preview = probe.planning = True
+        probe.result = plan
+        probe.run()
+    if len(plan.removals) > limit:
+        raise ApiError(f"{plan.totals(True)} exceeds max_deletions={limit}")
+    return {(row["id"], row["file_id"]) for row in plan.removals}
+
+
 def run_instance(api, seasons, clock, preview, result=None):
     result = result or InstanceResult(api.instance.service, api.instance.name)
     tags = api.tags()
@@ -258,15 +280,29 @@ def run_instance(api, seasons, clock, preview, result=None):
     # Match only against the original snapshot: dangling IDs must stay unknown.
     ensure_tags(api, seasons, tags, preview, result)
     pacer = SearchPacer(api.instance.search_delay_seconds)
-    for item in library:
-        matched = labels(item, tags, seasons)
-        if not matched:
-            continue
-        result.matched += 1
+    entries = [
+        Entry(api, seasons, item, matched, clock, preview, pacer, result)
+        for item in library
+        if (matched := labels(item, tags, seasons))
+    ]
+    result.matched = len(entries)
+    limit = api.instance.max_deletions
+    if limit is not None:
         try:
-            Entry(api, seasons, item, matched, clock, preview, pacer, result).run()
+            allowed = cleanup_plan(entries, result, limit)
+        except ApiError as exc:
+            reason = f"all off-season cleanup skipped: {exc}"
+            result.errors.append(reason)
+            log.error("%s.%s: %s", result.service, result.name, reason)
+            entries = [entry for entry in entries if entry.active]
+        else:
+            for entry in entries:
+                entry.allowed_files = allowed
+    for entry in entries:
+        try:
+            entry.run()
         except ApiError as e:
-            reason = f"{api.kind} {item['id']}: {e}"
+            reason = f"{api.kind} {entry.key}: {e}"
             result.errors.append(reason)
             log.error("%s.%s: %s", result.service, result.name, reason)
     log.info(

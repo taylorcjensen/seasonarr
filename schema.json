@@ -125,6 +125,11 @@
             "type": "string",
             "minLength": 1
           },
+          "max_deletions": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Skip all off-season cleanup here if more files would be removed."
+          },
           "search_delay_seconds": {
             "type": "integer",
             "minimum": 0,
