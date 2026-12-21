@@ -172,12 +172,40 @@ class Entry:
             self.api.delete_file(key)
 
 
+def ensure_tags(api, seasons, tags, preview):
+    missing = sorted(seasons.keys() - tags.values())
+    if not missing:
+        return
+    instance = f"{api.instance.service}.{api.instance.name}"
+    if preview:
+        for label in missing:
+            log.info("[preview] %s: create tag %r", instance, label)
+        return
+
+    # Another client may have created a tag while we were reading the library.
+    current = api.tags()
+    if not tags.items() <= current.items():
+        raise ApiError("tags changed during sync; skipping")
+    for label in missing:
+        if label in current.values():
+            continue
+        key = api.create_tag(label)
+        # Both services can return an existing tag on a concurrent create.
+        verified = api.tags()
+        if verified.get(key) != label or not current.items() <= verified.items():
+            raise ApiError("tag creation could not be verified; skipping")
+        log.info("%s: ensured tag %r", instance, label)
+        current = verified
+
+
 def run_instance(api, seasons, clock, preview):
     tags = api.tags()
     library = api.library()
     keys = {item["id"] for item in library}
     if len(keys) != len(library) or not all(map(positive, keys)):
         raise ApiError("invalid library")
+    # Match only against the original snapshot: dangling IDs must stay unknown.
+    ensure_tags(api, seasons, tags, preview)
     success = True
     count = 0
     for item in library:

@@ -83,7 +83,20 @@ class Arr:
             if not positive(key) or key in tags or not isinstance(label, str) or not label:
                 raise ApiError("invalid tag list")
             tags[key] = label.lower()
+        if len(set(tags.values())) != len(tags):
+            raise ApiError("ambiguous tag labels")
         return tags
+
+    def create_tag(self, label):
+        tag = self.request("POST", "tag", {"label": label})
+        if (
+            not isinstance(tag, dict)
+            or not positive(tag.get("id"))
+            or not isinstance(tag.get("label"), str)
+            or tag["label"].lower() != label
+        ):
+            raise ApiError("invalid tag creation response")
+        return tag["id"]
 
     def library(self):
         return rows(self.request("GET", self.kind))
