@@ -183,15 +183,28 @@ def sync(
     clock=lambda: datetime.now(UTC).astimezone(),
     before_write=None,
 ):
-    instances = [
-        Arr(i, before_write) for i in config.instances if not service or service == i.service
-    ]
+    instances = [i for i in config.instances if not service or service == i.service]
     if not instances:
         raise ApiError("no configured instances for selected service")
-    for api in instances:
-        api.check()
     success = True
-    for api in instances:
-        if not run_instance(api, config.seasons, clock, preview):
+    for instance in instances:
+        try:
+            api = Arr(instance, before_write)
+            api.check()
+            if not run_instance(api, config.seasons, clock, preview):
+                success = False
+        except (
+            ApiError,
+            OSError,
+            TypeError,
+            ValueError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+        ) as exc:
+            # Never log raw API responses or credentials. Configuration changes
+            # still abort the entire run, including all remaining instances.
+            reason = str(exc) if isinstance(exc, ApiError) else type(exc).__name__
+            log.error("%s.%s: %s; skipping instance", instance.service, instance.name, reason)
             success = False
     return success
