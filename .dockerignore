@@ -1,0 +1,6 @@
+*
+!requirements.txt
+!seasonarr
+seasonarr/*
+!seasonarr/*.py
+!seasonarr/default.yml

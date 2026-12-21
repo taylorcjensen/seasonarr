@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/taylorcjensen/seasonarr/main/schema.json
+# Remove any service you do not use. Instance names are yours to choose.
+radarr:
+  movies:
+    base_url: http://radarr:7878
+    api_key: YOUR_RADARR_API_KEY
+
+sonarr:
+  tv:
+    base_url: http://sonarr:8989
+    api_key: YOUR_SONARR_API_KEY
+
+# Each key is an exact tag. Dates are MM-DD, inclusive, in local time.
+seasons:
+  christmas:
+    start: "11-15"
+    end: "01-05"
+  halloween:
+    start: "10-01"
+    end: "11-02"
+  thanksgiving:
+    start: "11-01"
+    end: "12-01"
+  valentines:
+    start: "02-01"
+    end: "02-16"

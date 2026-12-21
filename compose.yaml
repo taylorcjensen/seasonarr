@@ -1,0 +1,14 @@
+services:
+  seasonarr:
+    image: ghcr.io/taylorcjensen/seasonarr:latest
+    restart: unless-stopped
+    user: "${SEASONARR_UID:-1000}:${SEASONARR_GID:-1000}"
+    environment:
+      TZ: America/Chicago
+      CRON_SCHEDULE: "0 3 * * *"
+    volumes:
+      - ./config:/config
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true

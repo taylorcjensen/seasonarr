@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+artifacts/
+/config/
+.env*
+seasonarr.yml
+secrets.yml
+*.db*
+*.sqlite*
+.DS_Store
