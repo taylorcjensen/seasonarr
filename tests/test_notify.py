@@ -56,6 +56,25 @@ class Notifications(unittest.TestCase):
         self.assertIn("HTTP 401", report.errors[0])
         self.assertEqual(self.deliver.call_args.args[2]["instances"][0]["removal_bytes"], 4096)
 
+    def test_all_destinations_and_partial_delivery(self):
+        self.path.write_text(self.path.read_text() + (
+            "  notifiarr: {api_key: secret-key, channel: '12345'}\n"
+            "  discord: {url: https://example.invalid/discord}\n"
+            "  ntfy: {url: https://example.invalid/topic, token: token}\n"
+            "  apprise: {url: 'json://example.invalid/'}\n"
+        ))
+        config = load(self.root)
+        self.assertNotIn("secret-key", repr(config))
+        report = SyncReport(False, errors=["sync aborted"])
+        self.deliver.side_effect = [DeliveryError("HTTP 400"), None, None, None, None]
+        notify(config.notifications, report)
+        self.assertEqual([c.args[0] for c in self.deliver.call_args_list],
+                         ["webhook", "notifiarr", "discord", "ntfy", "apprise"])
+        self.assertEqual(len(report.errors), 2)
+        self.path.write_text(self.path.read_text().replace("12345", "invalid"))
+        with self.assertRaises(ConfigError):
+            load(self.root)
+
     def test_invalid_destinations(self):
         for value in ["other: {}", "webhook: {}", "webhook: {url: file:///private}",
                       "webhook: {url: !secret wrong}", "webhook: {url: 'https://a:b@host'}"]:

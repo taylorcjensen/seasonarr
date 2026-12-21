@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 import holidays
 import yaml
 
+from .notifiarr import validate_notifiarr
+
 KEEP = "seasonarr-keep"
 
 
@@ -262,6 +264,7 @@ def count(value, where):
 
 # Each destination has required and optional settings.
 DESTINATIONS = {
+    "notifiarr": ({"api_key", "channel"}, set()),
     "apprise": ({"url"}, set()),
     "ntfy": ({"url"}, {"token"}),
     "discord": ({"url"}, set()),
@@ -279,6 +282,13 @@ def notifications(raw, resolve):
         if mapping(spec, where).keys() - optional != required:
             raise ConfigError(f"{where}: check required and optional settings")
         settings = {key: resolve(value, f"{where}.{key}") for key, value in spec.items()}
+        if kind == "notifiarr":
+            try:
+                validate_notifiarr(settings)
+            except ValueError as e:
+                raise ConfigError(f"{where}: {e}") from None
+            result[kind] = settings
+            continue
         url = settings["url"]
         if kind == "apprise":
             if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://\S+$", url):

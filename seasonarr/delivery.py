@@ -12,8 +12,8 @@ class DeliveryError(Exception):
     """A notification failure safe to report in logs."""
 
 
-def post(url: str, data: dict | str, headers: dict[str, str] | None = None) -> None:
-    """POST JSON or UTF-8 text once; no redirects, retries, or response body processing."""
+def post(url: str, data: dict | str, headers: dict[str, str] | None = None, *, receipt=False):
+    """POST once; no redirects or retries. Read a bounded receipt only if requested."""
     try:
         target = urlsplit(url)
         if not target.hostname or target.username is not None:
@@ -38,6 +38,11 @@ def post(url: str, data: dict | str, headers: dict[str, str] | None = None) -> N
             with client.getresponse() as response:
                 status = response.status
                 if type(status) is int and 200 <= status < 300:
+                    if receipt:
+                        body = json.loads(response.read(65536))
+                        if not isinstance(body, dict):
+                            raise DeliveryError("invalid receipt")
+                        return body
                     return
                 if type(status) is int and 300 <= status < 600:
                     raise DeliveryError(f"HTTP {status}")
@@ -50,7 +55,16 @@ def post(url: str, data: dict | str, headers: dict[str, str] | None = None) -> N
 
 
 def deliver(kind: str, settings: dict[str, str], summary: dict, message: str) -> None:
-    if kind == "webhook":
+    if kind == "notifiarr":
+        from functools import partial
+
+        from .notifiarr import send_notifiarr
+
+        try:
+            send_notifiarr(settings, message, partial(post, receipt=True))
+        except (RuntimeError, ValueError) as exc:
+            raise DeliveryError(str(exc)) from None
+    elif kind == "webhook":
         post(settings["url"], summary)
     elif kind == "discord":
         # Bound Discord content even for non-BMP characters; never split a surrogate pair.
