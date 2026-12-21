@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from threading import TIMEOUT_MAX
 from urllib.parse import urlsplit
 
 import yaml
@@ -22,6 +23,7 @@ class Instance:
     name: str
     base_url: str
     api_key: str = field(repr=False)
+    search_delay_seconds: int = 0
 
 
 @dataclass(frozen=True)
@@ -169,14 +171,24 @@ def load(directory: Path) -> Config:
             if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
                 raise ConfigError(f"{service}: invalid instance name")
             where = f"{service}.{name}"
-            if mapping(spec, where).keys() != {"base_url", "api_key"}:
-                raise ConfigError(f"{where}: specify only base_url and api_key")
+            if mapping(spec, where).keys() - {"search_delay_seconds"} != {"base_url", "api_key"}:
+                raise ConfigError(
+                    f"{where}: specify base_url, api_key and optional search_delay_seconds"
+                )
+            delay = spec.get("search_delay_seconds", "0")
+            if not isinstance(delay, str) or not re.fullmatch(r"[0-9]+", delay):
+                raise ConfigError(f"{where}.search_delay_seconds: expected a nonnegative integer")
+            try:
+                seconds = int(delay)
+            except ValueError:
+                raise ConfigError(f"{where}.search_delay_seconds: too large") from None
+            if seconds > TIMEOUT_MAX:
+                raise ConfigError(f"{where}.search_delay_seconds: too large")
             url = normalize_url(resolve(spec["base_url"], f"{where}.base_url"))
             if any(i.base_url == url for i in instances):
                 raise ConfigError("duplicate instance URL")
-            instances.append(
-                Instance(service, name, url, resolve(spec["api_key"], f"{where}.api_key"))
-            )
+            key = resolve(spec["api_key"], f"{where}.api_key")
+            instances.append(Instance(service, name, url, key, seconds))
     if not instances:
         raise ConfigError("configure at least one Radarr or Sonarr instance")
     return Config(tuple(instances), seasons)

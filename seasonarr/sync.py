@@ -1,6 +1,7 @@
 """Evaluate the calendar against the current library. No previous run is required."""
 
 import logging
+import time
 from datetime import UTC, datetime
 
 from .api import ApiError, Arr, positive, rows
@@ -46,8 +47,21 @@ def episode_name(episode):
     return f"{name} {title!r}" if isinstance(title, str) and title.strip() else name
 
 
+class SearchPacer:
+    def __init__(self, delay):
+        self.delay = delay
+        self.pending = False
+
+    def wait(self):
+        if not self.pending or not self.delay:
+            return False
+        time.sleep(self.delay)
+        self.pending = False
+        return True
+
+
 class Entry:
-    def __init__(self, api, seasons, item, matched, clock, preview):
+    def __init__(self, api, seasons, item, matched, clock, preview, pacer):
         self.api = api
         self.seasons = seasons
         self.key = item["id"]
@@ -57,6 +71,7 @@ class Entry:
         self.now = clock()
         self.active = any(seasons[label].includes(self.now.date()) for label in matched)
         self.preview = preview
+        self.pacer = pacer
         self.prefix = f"{api.instance.name}: {item['title']!r}"
         if not api.tv:
             self.prefix += f" ({api.kind} {self.key})"
@@ -118,7 +133,7 @@ class Entry:
             raise ApiError("inconsistent episode list")
         return episodes
 
-    def search(self):
+    def search_targets(self):
         queue = self.api.related("queue/details", self.key)
         # An unknown episode mapping can be a season pack.
         queued = {q.get("episodeId") for q in queue}
@@ -126,23 +141,34 @@ class Entry:
             self.report("already queued")
             return
         if self.api.tv:
+            now = self.clock()
             missing = [
                 e
                 for e in self.episodes()
-                if e["id"] not in queued and eligible_episode(e, self.now)
+                if e["id"] not in queued and eligible_episode(e, now)
             ]
             if not missing:
                 return
             self.fresh(None if self.preview else True)
-            ids = [e["id"] for e in missing]
-            self.report("search for missing episodes", missing)
+            return missing
+        current = self.fresh(None if self.preview else True)
+        if not file_id(current, False) and current.get("isAvailable") is True:
+            return [current]
+
+    def search(self):
+        targets = self.search_targets()
+        # Only wait for a real candidate, then discard all pre-wait checks.
+        if targets and not self.preview and self.pacer.wait():
+            targets = self.search_targets()
+        if not targets:
+            return
+        ids = [target["id"] for target in targets]
+        if self.api.tv:
+            self.report("search for missing episodes", targets)
         else:
-            current = self.fresh(None if self.preview else True)
-            if file_id(current, False) or current.get("isAvailable") is not True:
-                return
-            ids = [self.key]
             self.report("search for missing file")
         if not self.preview:
+            self.pacer.pending = True
             self.api.search(ids)
 
     def remove(self, key, owners):
@@ -208,13 +234,14 @@ def run_instance(api, seasons, clock, preview):
     ensure_tags(api, seasons, tags, preview)
     success = True
     count = 0
+    pacer = SearchPacer(api.instance.search_delay_seconds)
     for item in library:
         matched = labels(item, tags, seasons)
         if not matched:
             continue
         count += 1
         try:
-            Entry(api, seasons, item, matched, clock, preview).run()
+            Entry(api, seasons, item, matched, clock, preview, pacer).run()
         except ApiError as e:
             log.error("%s %s: %s", api.kind, item["id"], e)
             success = False
