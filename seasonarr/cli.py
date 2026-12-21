@@ -16,6 +16,7 @@ from cronsim import CronSim, CronSimError
 from .api import ApiError
 from .config import ConfigError, create, load
 from .doctor import doctor, format_doctor
+from .notify import notify
 from .report import SyncReport
 from .status import format_status, status
 from .sync import sync
@@ -61,7 +62,7 @@ def parse(argv):
     return args
 
 
-def run(directory, service=None, preview=False, day=None, report=None):
+def run(directory, service=None, preview=False, day=None, report=None, *, config=None):
     if day is not None and not preview:
         raise ConfigError("--date requires --preview")
     # Lock the directory for this run, without creating any files.
@@ -71,7 +72,7 @@ def run(directory, service=None, preview=False, day=None, report=None):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ConfigError("another sync is already running") from None
-        config = load(directory)
+        config = config or load(directory)
         # A rolling image upgrade must not silently change v0.1's deletion policy.
         # Only check the legacy filename. Never open, update or create it.
         if not preview and (directory / "state.sqlite3").exists():
@@ -96,12 +97,16 @@ def run(directory, service=None, preview=False, day=None, report=None):
 
 def guarded(directory, service=None, preview=False, day=None, as_json=False):
     report = SyncReport(preview)
+    config = None
     try:
-        run(directory, service, preview, day, report)
+        config = load(directory)
+        run(directory, service, preview, day, report, config=config)
     except (ConfigError, ApiError) as e:
         report.errors.append(str(e))
     except (OSError, KeyError, TypeError, ValueError, AttributeError, OverflowError) as e:
         report.errors.append(f"{type(e).__name__}: check configuration and API responses; stopped")
+    if config is not None:
+        notify(config.notifications, report)
     for reason in report.errors:
         log.error("%s", reason)
     if as_json:

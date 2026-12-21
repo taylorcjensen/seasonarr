@@ -106,6 +106,8 @@ class Config:
     instances: tuple[Instance, ...]
     seasons: dict[str, Window | Windows | Holiday]
 
+    notifications: dict[str, dict[str, str]] = field(default_factory=dict, repr=False)
+
     def validate_date(self, day):
         for season in self.seasons.values():
             season.includes(day)
@@ -258,10 +260,42 @@ def count(value, where):
         raise ConfigError(f"{where}: too large") from None
 
 
+# Each destination has required and optional settings.
+DESTINATIONS = {
+    "webhook": ({"url"}, set()),
+}
+
+
+def notifications(raw, resolve):
+    result = {}
+    for kind, spec in mapping(raw, "notifications").items():
+        if kind not in DESTINATIONS:
+            raise ConfigError("unknown notification destination")
+        required, optional = DESTINATIONS[kind]
+        where = f"notifications.{kind}"
+        if mapping(spec, where).keys() - optional != required:
+            raise ConfigError(f"{where}: check required and optional settings")
+        settings = {key: resolve(value, f"{where}.{key}") for key, value in spec.items()}
+        url = settings["url"]
+        try:
+            parts = urlsplit(url)
+            valid = (
+                parts.scheme in {"http", "https"}
+                and parts.hostname and parts.username is None and parts.port != 0
+                and not re.search(r"[\s\\#]", url)
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ConfigError(f"{where}: invalid URL")
+        result[kind] = settings
+    return result
+
+
 def load(directory: Path) -> Config:
     raw = read_yaml(directory / "seasonarr.yml")
-    if raw.keys() - {"radarr", "sonarr", "seasons"}:
-        raise ConfigError("unknown section; use radarr, sonarr and seasons")
+    if raw.keys() - {"radarr", "sonarr", "seasons", "notifications"}:
+        raise ConfigError("unknown section; use radarr, sonarr, seasons and notifications")
 
     secrets = None
 
@@ -316,4 +350,4 @@ def load(directory: Path) -> Config:
             instances.append(Instance(service, name, url, key, seconds, limit))
     if not instances:
         raise ConfigError("configure at least one Radarr or Sonarr instance")
-    return Config(tuple(instances), seasons)
+    return Config(tuple(instances), seasons, notifications(raw.get("notifications", {}), resolve))
