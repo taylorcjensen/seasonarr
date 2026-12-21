@@ -6,7 +6,7 @@ import logging
 import os
 import signal
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -35,11 +35,25 @@ def parse(argv):
     once.add_argument(
         "--preview", action="store_true", help="show planned changes without making them"
     )
+    once.add_argument("--date", metavar="YYYY-MM-DD", help="preview the calendar at local noon")
     sub.add_parser("serve", help="run on startup and on CRON_SCHEDULE")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.action == "sync" and args.date is not None:
+        if not args.preview:
+            parser.error("--date requires --preview")
+        try:
+            day = date.fromisoformat(args.date)
+            if day.isoformat() != args.date:
+                raise ValueError
+        except ValueError:
+            parser.error("--date must be a valid YYYY-MM-DD")
+        args.date = day
+    return args
 
 
-def run(directory, service=None, preview=False):
+def run(directory, service=None, preview=False, day=None):
+    if day is not None and not preview:
+        raise ConfigError("--date requires --preview")
     # Lock the directory for this run, without creating any files.
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -60,6 +74,10 @@ def run(directory, service=None, preview=False):
             if preview or load(directory) != config:
                 raise ConfigError("write blocked: preview or configuration changed during sync")
 
+        if day is not None:
+            when = datetime.combine(day, datetime.min.time()).replace(hour=12).astimezone()
+            log.info("Preview for %s using the current library and queue", when.isoformat())
+            return sync(config, service, preview=True, clock=lambda: when, before_write=check_config)
         return sync(config, service, preview=preview, before_write=check_config)
     finally:
         os.close(fd)
@@ -117,7 +135,7 @@ def main(argv=None):
         if args.action == "serve":
             signal.signal(signal.SIGTERM, lambda *_: exit_cleanly())
             serve(directory, zone)
-        return 0 if guarded(directory, args.service, args.preview) else 1
+        return 0 if guarded(directory, args.service, args.preview, args.date) else 1
     except ConfigError as e:
         log.error("%s", e)
     except (ZoneInfoNotFoundError, CronSimError, ValueError, OSError) as e:
