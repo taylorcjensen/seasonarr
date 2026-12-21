@@ -33,6 +33,7 @@
             "token": { "type": "string", "minLength": 1 }
           }
         },
+        "apprise": { "$ref": "#/$defs/destination" },
         "webhook": { "$ref": "#/$defs/destination" }
       }
     },

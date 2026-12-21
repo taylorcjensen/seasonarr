@@ -1,6 +1,8 @@
 """Notification transports. Never include destinations or payloads in errors."""
 
 import json
+import subprocess
+import sys
 from contextlib import closing
 from http.client import HTTPConnection, HTTPSConnection
 from urllib.parse import urlsplit
@@ -60,5 +62,41 @@ def deliver(kind: str, settings: dict[str, str], summary: dict, message: str) ->
         token = settings.get("token")
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         post(settings["url"], message, headers)
+    elif kind == "apprise":
+        # Keep plugin logs, warnings and credentials out of Seasonarr's process,
+        # environment and command line. Bound even a non-cooperative plugin.
+        try:
+            result = subprocess.run(
+                [sys.executable, "-I", __file__],
+                input=json.dumps([settings["url"], message]).encode(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env={"HOME": "/nonexistent", "NETRC": "/dev/null"},
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        else:
+            if result.returncode == 0:
+                return
+        raise DeliveryError("Apprise delivery failed")
     else:
         raise DeliveryError("unsupported notification transport")
+
+
+def _apprise(url: str, message: str) -> bool:
+    from apprise import Apprise, AppriseAsset
+
+    # Instantiate exactly one service URL, not a CLI configuration or plugin directory.
+    asset = AppriseAsset(
+        secure_logging=True, allow_templates=False, result_log_disk_size=0, plugin_paths=[]
+    )
+    service = Apprise.instantiate(url, asset=asset)
+    if service is None:
+        return False
+    sender = Apprise(asset=asset)
+    return bool(sender.add(service) and sender.notify(body=message))
+
+
+if __name__ == "__main__":
+    sys.exit(0 if _apprise(*json.load(sys.stdin.buffer)) else 1)

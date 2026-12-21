@@ -7,6 +7,7 @@ description = "Seasonal monitoring, acquisition and cleanup for tagged Radarr mo
 requires-python = ">=3.12"
 dependencies = [
     "PyYAML>=6.0.2,<7",
+    "apprise>=2.4.0",
     "cronsim>=2.6,<3",
     "holidays>=0.110",
 ]

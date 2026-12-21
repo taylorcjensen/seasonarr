@@ -262,6 +262,7 @@ def count(value, where):
 
 # Each destination has required and optional settings.
 DESTINATIONS = {
+    "apprise": ({"url"}, set()),
     "ntfy": ({"url"}, {"token"}),
     "discord": ({"url"}, set()),
     "webhook": ({"url"}, set()),
@@ -279,6 +280,11 @@ def notifications(raw, resolve):
             raise ConfigError(f"{where}: check required and optional settings")
         settings = {key: resolve(value, f"{where}.{key}") for key, value in spec.items()}
         url = settings["url"]
+        if kind == "apprise":
+            if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://\S+$", url):
+                raise ConfigError(f"{where}: expected a service URL")
+            result[kind] = settings
+            continue
         try:
             parts = urlsplit(url)
             valid = (
