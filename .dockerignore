@@ -1,5 +1,6 @@
 *
 !requirements.txt
+!LICENSE
 !seasonarr
 seasonarr/*
 !seasonarr/*.py

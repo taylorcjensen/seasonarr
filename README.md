@@ -132,3 +132,7 @@ Seasonarr never deletes the movie or series entry. [See how file removal works](
 - [Connection problems, missing downloads, or unexpected results](docs/guide.md#troubleshooting)
 - [Multiple servers, API keys, scheduling, and commands](docs/guide.md)
 - [Report a problem or suggest a feature](https://github.com/taylorcjensen/seasonarr/issues) — please leave API keys out of logs and screenshots.
+
+## License
+
+Seasonarr is available under the [MIT License](LICENSE).
