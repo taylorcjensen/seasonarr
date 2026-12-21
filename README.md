@@ -20,10 +20,12 @@ Want *Elf* in December but not all summer? Tag it `christmas` in Radarr.
 | January 6 | Seasonarr turns off monitoring and asks Radarr to delete the movie file. |
 | Next November 15 | The movie entry and tag are still there. Seasonarr looks for the movie again. |
 
-**No matching tag, no changes.** Each sync uses your calendar and the current state of Radarr and Sonarr. Seasonarr has no database and doesn’t track who downloaded a file.
+**No matching tag, no changes to that title.** Each sync uses your calendar and the current state of Radarr and Sonarr. Seasonarr has no database and doesn’t track who downloaded a file.
 
 > [!WARNING]
-> **A seasonal tag authorizes deletion, even for files you already have.** If none of a title’s matching seasons are active, the next live sync removes its media files. In Sonarr this means **the whole tagged series**, including unmonitored episodes. Only monitored, aired episodes are requested when the season returns. A new download isn’t guaranteed.
+> **By default, a seasonal tag authorizes deletion, even for files you already have.** If none of a title’s matching seasons are active, the next live sync removes its media files. In Sonarr this means **the whole tagged series**, including unmonitored episodes. Only monitored, aired episodes are requested when the season returns. A new download isn’t guaranteed.
+>
+> Prefer to keep the files? Set [`delete: false`](docs/calendar.md#search-and-deletion) on the season. Seasonarr still turns monitoring off between seasons.
 >
 > Upgrading from v0.1? [Review your tags before enabling the new behavior.](docs/guide.md#upgrading-from-v01)
 
@@ -72,10 +74,11 @@ Start with a tag that isn’t already in use. If you’ve tagged a whole collect
 
 Edit one title in Radarr or Sonarr, add the matching tag, and save. Seasonarr works with titles in your library. If you add a new movie outside its season, turn off the initial search to avoid downloading a file that will be deleted.
 
-Run these two checks:
+Check your settings and preview the changes:
 
 ```sh
 docker compose run --rm seasonarr config validate
+docker compose run --rm seasonarr doctor
 docker compose run --rm seasonarr sync --preview
 ```
 
@@ -84,10 +87,16 @@ The preview is **read-only**. In December, if *Elf* is missing and monitoring is
 ```text
 INFO [preview] movies: 'Elf' (movie 42): monitor
 INFO [preview] movies: 'Elf' (movie 42): search for missing file
-INFO radarr.movies: 1 matching entries
+INFO radarr.movies: 1 matching entry; 0 files to remove (0 B)
 ```
 
-Outside the season, look for `unmonitor` and `delete file`. If the title is already unmonitored and has no file, only the match count appears. **Check every planned deletion before you continue.**
+Outside the season, look for `unmonitor` and `delete file`. **Check every planned deletion before you continue.** If you see `create tag`, the first live sync will create that empty tag. Seasonarr never assigns a tag to a title.
+
+Want to see what January 6 would look like without waiting? Run a date preview. It uses the library and queue you have **today**.
+
+```sh
+docker compose run --rm seasonarr sync --preview --date 2027-01-06
+```
 
 ### 4. Start the schedule
 
@@ -121,6 +130,25 @@ For your own season, add a tag and dates under the existing `seasons:` line:
 
 Now `special-night` runs from October 14 through December 11 every year. Both dates count. Seasons can cross New Year’s Day. If two tags match, the title stays in season while **either** is active.
 
+You can also [use multiple date ranges or follow a moving holiday](docs/calendar.md). For example, replace the starter `thanksgiving` entry with this one to start two weeks before US Thanksgiving and finish the following Monday:
+
+```yaml
+  thanksgiving:
+    holiday: Thanksgiving Day
+    country: US
+    before: 14
+    after: 4
+```
+
+## What’s on the calendar?
+
+```sh
+docker compose run --rm seasonarr status
+docker compose run --rm seasonarr status christmas
+```
+
+The first command shows the next change, title counts and file sizes for each season. The second lists your Christmas movies and shows, including anything excluded. Both commands are read-only.
+
 ## What if I want to keep something?
 
 Add **`seasonarr-keep`** or remove all matching tags before the next live sync. Seasonarr ignores the title while that’s true. Set monitoring the way you want it in Radarr or Sonarr. Turning monitoring off by itself does **not** protect a file.
@@ -130,6 +158,8 @@ Seasonarr never deletes the movie or series entry. [See how file removal works](
 ## Need a hand?
 
 - [Connection problems, missing downloads, or unexpected results](docs/guide.md#troubleshooting)
+- [Limit deletions or slow down searches](docs/guide.md#limits-for-each-server)
+- [Get alerts in Discord, ntfy, Notifiarr, Apprise or a webhook](docs/notifications.md)
 - [Multiple servers, API keys, scheduling, and commands](docs/guide.md)
 - [Report a problem or suggest a feature](https://github.com/taylorcjensen/seasonarr/issues) — please leave API keys out of logs and screenshots.
 

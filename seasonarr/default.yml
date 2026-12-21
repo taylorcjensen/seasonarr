@@ -4,6 +4,8 @@ radarr:
   movies:
     base_url: http://radarr:7878
     api_key: YOUR_RADARR_API_KEY
+    # max_deletions: 10        # Optional. Above this limit, skip all cleanup here.
+    # search_delay_seconds: 5  # Optional pause between search requests.
 
 sonarr:
   tv:
@@ -13,10 +15,13 @@ sonarr:
 # Each key is an exact tag. Dates are MM-DD, inclusive, in local time.
 # Outside these dates, Seasonarr deletes matching media files, even existing copies.
 # A Sonarr tag covers the whole series. Run sync --preview before starting.
+# A live sync creates missing tags but never assigns them to titles.
 seasons:
   christmas:
     start: "11-15"
     end: "01-05"
+    # delete: false  # Keep files outside the season. Still turn monitoring off.
+    # search: false  # Turn monitoring on without requesting a search.
   halloween:
     start: "10-01"
     end: "11-02"
