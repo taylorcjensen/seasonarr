@@ -15,6 +15,7 @@ from cronsim import CronSim, CronSimError
 from .api import ApiError
 from .config import ConfigError, create, load
 from .doctor import doctor, format_doctor
+from .status import format_status, status
 from .sync import sync
 
 log = logging.getLogger("seasonarr")
@@ -32,6 +33,8 @@ def parse(argv):
     config = sub.add_parser("config", help="create or validate the YAML file")
     config.add_argument("command", choices=["create", "validate"])
     sub.add_parser("doctor", help="check the schedule, connections, tags and app settings")
+    summary = sub.add_parser("status", help="show seasons, next changes and tagged titles")
+    summary.add_argument("season", nargs="?", help="show details for this tag")
     once = sub.add_parser("sync", help="apply the current schedule once")
     once.add_argument("service", nargs="?", choices=["radarr", "sonarr"])
     once.add_argument(
@@ -143,6 +146,10 @@ def main(argv=None):
             return 0 if result["ok"] else 1
         zone = ZoneInfo(os.environ["TZ"]) if "TZ" in os.environ else None
         time.tzset()
+        if args.action == "status":
+            result = status(load(directory), args.season)
+            print(format_status(result))
+            return 0 if result["ok"] else 1
         if args.action == "serve":
             signal.signal(signal.SIGTERM, lambda *_: exit_cleanly())
             serve(directory, zone)
