@@ -61,3 +61,18 @@ class Discord(unittest.TestCase):
         content = send.call_args.args[1]["content"]
         self.assertLessEqual(len(content.encode("utf-16-le")), 4000)
         self.assertTrue(content.endswith("🎥…"))
+
+
+class Ntfy(unittest.TestCase):
+    @patch("seasonarr.delivery.HTTPConnection")
+    def test_topic_with_optional_token(self, connection):
+        client = connection.return_value
+        client.getresponse.return_value.__enter__.return_value.status = 200
+        settings = {"url": "http://example.invalid/base/my-topic"}
+        headers = {"Content-Type": "text/plain; charset=utf-8"}
+        for token in (None, "private"):
+            if token:
+                settings["token"] = token
+                headers["Authorization"] = "Bearer private"
+            deliver("ntfy", settings, SUMMARY, MESSAGE)
+            client.request.assert_called_with("POST", "/base/my-topic", MESSAGE.encode(), headers)

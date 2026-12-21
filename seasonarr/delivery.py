@@ -10,8 +10,8 @@ class DeliveryError(Exception):
     """A notification failure safe to report in logs."""
 
 
-def post(url: str, data: dict, headers: dict[str, str] | None = None) -> None:
-    """POST JSON once; no redirects, retries, or response body processing."""
+def post(url: str, data: dict | str, headers: dict[str, str] | None = None) -> None:
+    """POST JSON or UTF-8 text once; no redirects, retries, or response body processing."""
     try:
         target = urlsplit(url)
         if not target.hostname or target.username is not None:
@@ -20,12 +20,18 @@ def post(url: str, data: dict, headers: dict[str, str] | None = None) -> None:
         path = target.path or "/"
         if target.query:
             path += "?" + target.query
+        if isinstance(data, str):
+            body = data.encode()
+            content_type = "text/plain; charset=utf-8"
+        else:
+            body = json.dumps(data, allow_nan=False).encode()
+            content_type = "application/json"
         with closing(connection(target.hostname, target.port, timeout=10)) as client:
             client.request(
                 "POST",
                 path,
-                json.dumps(data, allow_nan=False).encode(),
-                {"Content-Type": "application/json", **(headers or {})},
+                body,
+                {"Content-Type": content_type, **(headers or {})},
             )
             with client.getresponse() as response:
                 status = response.status
@@ -50,5 +56,9 @@ def deliver(kind: str, settings: dict[str, str], summary: dict, message: str) ->
         if len(encoded) > 4000:
             message = encoded[:3998].decode("utf-16-le", errors="ignore") + "…"
         post(settings["url"], {"content": message, "allowed_mentions": {"parse": []}})
+    elif kind == "ntfy":
+        token = settings.get("token")
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        post(settings["url"], message, headers)
     else:
         raise DeliveryError("unsupported notification transport")

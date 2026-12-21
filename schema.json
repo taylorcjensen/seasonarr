@@ -24,6 +24,15 @@
       "additionalProperties": false,
       "properties": {
         "discord": { "$ref": "#/$defs/destination" },
+        "ntfy": {
+          "type": "object",
+          "required": ["url"],
+          "additionalProperties": false,
+          "properties": {
+            "url": { "type": "string", "minLength": 1 },
+            "token": { "type": "string", "minLength": 1 }
+          }
+        },
         "webhook": { "$ref": "#/$defs/destination" }
       }
     },
