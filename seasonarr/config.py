@@ -262,6 +262,7 @@ def count(value, where):
 
 # Each destination has required and optional settings.
 DESTINATIONS = {
+    "discord": ({"url"}, set()),
     "webhook": ({"url"}, set()),
 }
 

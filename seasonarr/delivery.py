@@ -44,5 +44,11 @@ def post(url: str, data: dict, headers: dict[str, str] | None = None) -> None:
 def deliver(kind: str, settings: dict[str, str], summary: dict, message: str) -> None:
     if kind == "webhook":
         post(settings["url"], summary)
+    elif kind == "discord":
+        # Bound Discord content even for non-BMP characters; never split a surrogate pair.
+        encoded = message.encode("utf-16-le", errors="replace")
+        if len(encoded) > 4000:
+            message = encoded[:3998].decode("utf-16-le", errors="ignore") + "…"
+        post(settings["url"], {"content": message, "allowed_mentions": {"parse": []}})
     else:
         raise DeliveryError("unsupported notification transport")

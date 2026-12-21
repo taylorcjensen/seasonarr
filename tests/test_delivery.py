@@ -47,3 +47,17 @@ class Webhook(unittest.TestCase):
             self.assertIsNone(caught.exception.__context__)
         with self.assertRaises(DeliveryError):
             post("file:///secret", SUMMARY)
+
+
+class Discord(unittest.TestCase):
+    @patch("seasonarr.delivery.post")
+    def test_no_mentions(self, send):
+        deliver("discord", {"url": URL}, SUMMARY, MESSAGE)
+        send.assert_called_once_with(URL, {"content": MESSAGE, "allowed_mentions": {"parse": []}})
+
+    @patch("seasonarr.delivery.post")
+    def test_long_message(self, send):
+        deliver("discord", {"url": URL}, SUMMARY, "🎥" * 2001)
+        content = send.call_args.args[1]["content"]
+        self.assertLessEqual(len(content.encode("utf-16-le")), 4000)
+        self.assertTrue(content.endswith("🎥…"))

@@ -23,6 +23,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "discord": { "$ref": "#/$defs/destination" },
         "webhook": { "$ref": "#/$defs/destination" }
       }
     },
