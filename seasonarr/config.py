@@ -3,11 +3,13 @@
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
+from functools import lru_cache
 from pathlib import Path
 from threading import TIMEOUT_MAX
 from urllib.parse import urlsplit
 
+import holidays
 import yaml
 
 KEEP = "seasonarr-keep"
@@ -47,9 +49,59 @@ class Windows:
 
 
 @dataclass(frozen=True)
+class Holiday:
+    holiday: str
+    country: str
+    subdiv: str | None
+    language: str
+    before: int
+    after: int
+
+    @lru_cache(maxsize=512)  # Status may evaluate many days in the same year.
+    def occurrence(self, year: int) -> date:
+        where = f"{self.holiday!r} in {self.country} ({year})"
+        try:
+            calendar = holidays.country_holidays(
+                self.country,
+                subdiv=self.subdiv,
+                language=self.language,
+                years=year,
+                observed=False,
+                expand=False,
+            )
+            matches = [
+                day
+                for day in calendar
+                if day.year == year and self.holiday in calendar.get_list(day)
+            ]
+        except Exception as exc:
+            raise ConfigError(f"cannot resolve holiday {where}; check country and subdiv") from exc
+        if self.language not in calendar.supported_languages:
+            raise ConfigError(f"unsupported holiday language {self.language!r} for {where}")
+        if len(matches) != 1:
+            raise ConfigError(f"expected one date for holiday {where}, found {len(matches)}")
+        return matches[0]
+
+    def includes(self, day: date) -> bool:
+        # Invert the offsets to find all possible holiday dates. Validate every
+        # candidate year, even if one occurrence already makes the season active.
+        try:
+            first = day - timedelta(days=self.after)
+            last = day + timedelta(days=self.before)
+        except OverflowError as exc:
+            raise ConfigError("holiday window outside supported date range") from exc
+        dates = [self.occurrence(year) for year in range(first.year, last.year + 1)]
+        return any(first <= occurrence <= last for occurrence in dates)
+
+
+@dataclass(frozen=True)
 class Config:
     instances: tuple[Instance, ...]
-    seasons: dict[str, Window | Windows]
+    seasons: dict[str, Window | Windows | Holiday]
+
+    def validate_date(self, day):
+        for season in self.seasons.values():
+            season.includes(day)
 
 
 def create(directory: Path):
@@ -125,7 +177,30 @@ def window(spec, name):
     return Window(month_day(spec["start"]), month_day(spec["end"]))
 
 
+def offset(value, name):
+    if isinstance(value, str) and re.fullmatch(r"0|[1-9][0-9]{0,2}", value) and int(value) <= 366:
+        return int(value)
+    raise ConfigError(f"{name}: expected a day count from 0 to 366")
+
+
 def season(spec, name):
+    if "holiday" in spec:
+        if spec.keys() - {"holiday", "country", "subdiv", "language", "before", "after"}:
+            raise ConfigError(f"{name}: unexpected holiday field")
+        for key in {"holiday", "country"} | (spec.keys() & {"subdiv", "language"}):
+            value = spec.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise ConfigError(f"{name}: expected a nonempty {key}")
+        if not re.fullmatch("[A-Z]{2}", spec["country"]):
+            raise ConfigError(f"{name}: expected a two-letter country code")
+        return Holiday(
+            spec["holiday"],
+            spec["country"],
+            spec.get("subdiv"),
+            spec.get("language", "en_US"),
+            offset(spec.get("before", "0"), name),
+            offset(spec.get("after", "0"), name),
+        )
     if spec.keys() == {"dates"}:
         dates = spec["dates"]
         if not isinstance(dates, list) or not dates:

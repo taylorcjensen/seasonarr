@@ -5,7 +5,7 @@ import time
 from datetime import UTC, datetime
 
 from .api import ApiError, Arr, positive, rows
-from .config import KEEP
+from .config import KEEP, ConfigError
 
 log = logging.getLogger("seasonarr")
 
@@ -257,6 +257,16 @@ def sync(
     clock=lambda: datetime.now(UTC).astimezone(),
     before_write=None,
 ):
+    day = clock().date()
+    # Resolve every season for this run before any writes, even for overlapping tags.
+    config.validate_date(day)
+
+    def checked_clock():
+        now = clock()
+        if now.date() != day:
+            raise ConfigError("calendar day changed; run sync again")
+        return now
+
     instances = [i for i in config.instances if not service or service == i.service]
     if not instances:
         raise ApiError("no configured instances for selected service")
@@ -265,7 +275,7 @@ def sync(
         try:
             api = Arr(instance, before_write)
             api.check()
-            if not run_instance(api, config.seasons, clock, preview):
+            if not run_instance(api, config.seasons, checked_clock, preview):
                 success = False
         except (
             ApiError,

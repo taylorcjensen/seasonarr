@@ -54,6 +54,43 @@
                 }
               }
             }
+          },
+          {
+            "required": [
+              "holiday",
+              "country"
+            ],
+            "properties": {
+              "holiday": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "country": {
+                "type": "string",
+                "pattern": "^[A-Z]{2}$"
+              },
+              "subdiv": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "language": {
+                "type": "string",
+                "pattern": "\\S",
+                "default": "en_US"
+              },
+              "before": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 366,
+                "default": 0
+              },
+              "after": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 366,
+                "default": 0
+              }
+            }
           }
         ]
       }

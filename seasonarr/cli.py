@@ -130,6 +130,7 @@ def main(argv=None):
                 log.info("Created %s", create(directory))
             else:
                 config = load(directory)
+                config.validate_date(date.today())
                 log.info(
                     "Valid: %d instance(s), %d season(s)",
                     len(config.instances),
